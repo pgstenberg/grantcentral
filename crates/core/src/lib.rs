@@ -13,6 +13,8 @@ pub mod oauth;
 pub mod project;
 pub mod report;
 pub mod secrets;
+#[cfg(feature = "suggest")]
+pub mod suggest;
 pub mod template;
 
 pub use engine::{Event, FlowInput, Io, RunHandle, RunOptions, run_flow, run_flow_with, start_run};

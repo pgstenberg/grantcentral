@@ -114,7 +114,8 @@ fn file_name(file: &str) -> String {
     format!("{}.toml", if s.is_empty() { "flow" } else { &s })
 }
 
-fn replace_literal_secrets(v: &mut Value, refs: &mut Vec<String>) {
+/// Replaces literal credentials (`client_secret = "abc"`) with `{{ secrets.<key> }}` references.
+pub(crate) fn replace_literal_secrets(v: &mut Value, refs: &mut Vec<String>) {
     match v {
         Value::Table(t) => {
             for (k, x) in t.iter_mut() {

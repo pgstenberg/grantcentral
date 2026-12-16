@@ -10,6 +10,8 @@ repository.workspace = true
 default = ["chromium"]
 # Headless Chromium login driver for CI pipelines.
 chromium = ["dep:chromiumoxide"]
+# `grantcentral suggest`: asks a configured model for negative variations, saved as drafts.
+suggest = []
 
 [dependencies]
 anyhow.workspace = true

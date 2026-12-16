@@ -38,6 +38,9 @@ enum Command {
     /// Run flows. With no FLOWS, runs every flow in the project.
     Run {
         flows: Vec<PathBuf>,
+        /// Also run flows marked draft = true (unreviewed suggestions) when selecting by directory or tag.
+        #[arg(long)]
+        include_drafts: bool,
         #[arg(short, long, env = "GRANTCENTRAL_ENV")]
         env: Option<String>,
         /// Set a variable: --var key=value (value parsed as JSON when possible).
@@ -105,6 +108,16 @@ enum Command {
     /// Manage secrets in the OS keychain.
     #[command(subcommand)]
     Secret(SecretCommand),
+    /// Ask the model in [suggest] for negative variations of a flow; saved as drafts, never run.
+    #[cfg(feature = "suggest")]
+    Suggest {
+        flow: PathBuf,
+        /// A JSON report (`run --json`) whose redacted summary for this flow is sent along.
+        #[arg(long)]
+        report: Option<PathBuf>,
+        #[arg(long, default_value_t = 3)]
+        count: usize,
+    },
     /// Flow libraries: ready-made flows from directories listed in grantcentral.toml.
     #[command(subcommand)]
     Library(LibraryCommand),
@@ -178,7 +191,7 @@ fn open_project(dir: &Option<PathBuf>) -> Result<Project> {
 
 async fn dispatch(cli: Cli) -> Result<ExitCode> {
     match cli.command {
-        Command::Run { flows, env, vars, tag, skip_tag, login, chrome, headful, no_sandbox, junit, json, verbose } => {
+        Command::Run { flows, include_drafts, env, vars, tag, skip_tag, login, chrome, headful, no_sandbox, junit, json, verbose } => {
             let project = open_project(&cli.project)?;
             let opts = RunOptions {
                 environment: env,
@@ -191,7 +204,7 @@ async fn dispatch(cli: Cli) -> Result<ExitCode> {
                 }),
                 chrome: ChromeOptions { path: chrome, headful, no_sandbox },
             };
-            run(&project, &flows, (&tag, &skip_tag), &opts, junit, json, verbose).await
+            run(&project, &flows, (&tag, &skip_tag), include_drafts, &opts, junit, json, verbose).await
         }
         Command::Import { report, name, force } => {
             let project = open_project(&cli.project)?;
@@ -272,6 +285,35 @@ async fn dispatch(cli: Cli) -> Result<ExitCode> {
             Ok(ExitCode::SUCCESS)
         }
         Command::Library(cmd) => library(&cli.project, cmd),
+        #[cfg(feature = "suggest")]
+        Command::Suggest { flow, report, count } => {
+            use grantcentral_core::suggest;
+            let project = open_project(&cli.project)?;
+            let cfg = project.config.suggest.clone().ok_or_else(|| anyhow::anyhow!("grantcentral.toml has no [suggest] table"))?;
+            suggest::check_config(&cfg)?;
+            if cfg.allow_remote {
+                eprintln!("note: sending the flow (literal secrets masked) and a redacted report summary to {}", cfg.endpoint);
+            }
+            let abs = std::fs::canonicalize(&flow).or_else(|_| std::fs::canonicalize(project.root.join(&flow)))?;
+            let rel = abs.strip_prefix(std::fs::canonicalize(&project.root)?).context("the flow is outside the project")?;
+            let rel = rel.to_string_lossy().replace('\\', "/");
+            let source = project.read(&rel)?;
+            let last = match &report {
+                Some(p) => grantcentral_core::import::read_reports(&std::fs::read_to_string(p)?)?.into_iter().rev().find(|r| r.file == rel),
+                None => None,
+            };
+            let user = suggest::prompt(&rel, &source, last.as_ref(), count)?;
+            let answer = suggest::ask(&cfg, &user).await?;
+            let d = suggest::write_drafts(&project.root, &rel, &answer)?;
+            for f in &d.written {
+                println!("draft {f}");
+            }
+            for why in &d.skipped {
+                eprintln!("skipped {why}");
+            }
+            println!("Review the drafts, then remove `draft = true`. `grantcentral run` skips drafts until then.");
+            Ok(ExitCode::SUCCESS)
+        }
         Command::Secret(SecretCommand::Set { account }) => {
             let value = if std::io::stdin().is_terminal() {
                 rpassword::prompt_password(format!("Secret for {account}: "))?
@@ -321,8 +363,11 @@ fn parse_vars(vars: &[String]) -> Result<std::collections::BTreeMap<String, Valu
 }
 
 /// Maps command-line flow paths (relative to the cwd or the project) to project-relative paths.
-fn select_flows(project: &Project, args: &[PathBuf], (tags, skip): (&[String], &[String])) -> Result<Vec<String>> {
-    let all = project.flows();
+fn select_flows(project: &Project, args: &[PathBuf], (tags, skip): (&[String], &[String]), include_drafts: bool) -> Result<Vec<String>> {
+    // Drafts are unreviewed proposals: never part of "run everything" by accident. Unparseable
+    // flows stay in, so the run reports their errors.
+    let all: Vec<String> =
+        project.flows().into_iter().filter(|f| include_drafts || !project.load_flow(f).is_ok_and(|fl| fl.draft)).collect();
     let mut chosen = vec![];
     if args.is_empty() {
         chosen = all;
@@ -412,16 +457,18 @@ fn library(project_dir: &Option<PathBuf>, cmd: LibraryCommand) -> Result<ExitCod
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn run(
     project: &Project,
     flows: &[PathBuf],
     tags: (&[String], &[String]),
+    include_drafts: bool,
     opts: &RunOptions,
     junit: Option<PathBuf>,
     json: Option<PathBuf>,
     verbose: bool,
 ) -> Result<ExitCode> {
-    let flows = select_flows(project, flows, tags)?;
+    let flows = select_flows(project, flows, tags, include_drafts)?;
     let mut reports = vec![];
     for flow in flows {
         let mut h = grantcentral_core::start_run(project.clone(), flow, opts.clone());

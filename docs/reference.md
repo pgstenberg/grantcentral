@@ -303,6 +303,28 @@ path = "../idp-negative-tests"         # relative to the project root
 
 `--path <dir>` on `list` and `add` uses a library the project does not list.
 
+## Suggested variations (optional build)
+
+Builds with the `suggest` feature (`cargo install grantcentral --features suggest`; not in the default binary or the image) add `grantcentral suggest <flow>`. It asks a model behind an OpenAI-compatible API, such as a local Ollama, for negative variations of a flow and saves each one as a draft. It never runs anything.
+
+```toml
+# grantcentral.toml
+[suggest]
+enabled = true                              # off unless set
+endpoint = "http://127.0.0.1:11434/v1"      # loopback only, unless allow_remote = true
+model = "qwen2.5:7b"
+# allow_remote = true                       # send flows to a non-local endpoint (prints a notice)
+# api_key_env = "OPENAI_API_KEY"            # bearer key from this env variable
+```
+
+```sh
+grantcentral suggest flows/login.toml --count 3 [--report report.json]
+```
+
+- **Sent:** the flow with literal credentials replaced by `{{ secrets.* }}` references, its `[meta].spec` references, and with `--report` a summary of that flow's redacted result (step statuses, failures, failed check ids; no HTTP exchanges). Environment files and secret values are never sent.
+- **Written:** each valid proposal as `flows/drafts/<flow>-<n>.toml` with `draft = true` and a name starting `Draft:`. Proposals that are not valid flows are skipped.
+- **Drafts:** `grantcentral run` leaves out flows with `draft = true` unless `--include-drafts` is given or the file is named on the command line. Review a draft, then delete its `draft = true` line.
+
 ## Using grantcentral-core as a library
 
 `grantcentral_core::run_flow(&project, "flows/x.toml", &opts, &io)` runs a flow from a project directory. To run a flow you built or generated in code, without writing files, use `run_flow_with`:
