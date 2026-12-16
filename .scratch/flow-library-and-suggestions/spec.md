@@ -1,6 +1,13 @@
 # Spec: flow import, flow library and suggested variations
 
-Status: needs-triage
+Status: in-progress (branch `feat/aiprobe-support`)
+
+| Item | State |
+|---|---|
+| Import from a report | done for the CLI: reports carry `source`; `grantcentral import`. UI "Import" action: not started |
+| Flow library | done for local directories: `[[libraries]]`, `library list\|add\|check`, `[meta]`. Git URLs: not started (needs `git clone`, outside the current git scope; decision needed). UI "Templates" panel: not started |
+| Suggested variations | done for the CLI behind the `suggest` feature: `[suggest]`, drafts, `--include-drafts`. Editor button: not started |
+| Binary size check in CI | not started |
 
 Three additive features for GrantCentral. They connect GrantCentral to GrantCentral AIProbe (see AIProbe ADR 0006), but each stands on its own for any GrantCentral user. None changes GrantCentral's scope: it stays a client, the UI stays local and served by the binary, and nothing runs a flow without the user starting it.
 

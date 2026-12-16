@@ -1,6 +1,14 @@
 # Spec: GrantCentral features that AIProbe needs
 
-Status: needs-triage
+Status: in-progress (branch `feat/aiprobe-support`)
+
+| Item | State |
+|---|---|
+| 1. Stable check ids | done: `Check.id`, `docs/reference.md` "Check ids", source-scanning test |
+| 2. Run a flow from memory | done: `run_flow_with(FlowInput, ..)`; equivalence test with `run_flow` |
+| 3. Flow import, library, suggestions | see `.scratch/flow-library-and-suggestions/spec.md` |
+| 4. Azure Pipelines task | not started: `.scratch/ci-tasks/` (needs release and pipeline access to test) |
+| Added: browser session in flows | done: flow cookie jar, `request.cookies`, `browse` step, `token.headers` (AIProbe ticket 38: custom login flows) |
 
 GrantCentral AIProbe (a separate project, see its ADR 0001) uses `grantcentral-core` as a library: an AI agent writes flows, GrantCentral runs and checks them, and findings are replayed by running the same flow again. These features would help AIProbe, but each is generic and useful to any GrantCentral user. None adds a mock server, orchestration or AI to GrantCentral.
 
