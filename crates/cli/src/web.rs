@@ -5,6 +5,7 @@
 //! every API call needs the random token from the URL printed at startup, and
 //! the Host header must be `localhost` or an IP literal (DNS rebinding defense).
 
+use crate::{Pick, select_flows};
 use anyhow::Result;
 use axum::extract::{Path as UrlPath, Query, Request, State};
 use axum::http::{StatusCode, header};
@@ -13,7 +14,8 @@ use axum::response::{Html, IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use grantcentral_core::engine::{Event, RunOptions};
-use grantcentral_core::{Project, git};
+use grantcentral_core::model::LoginMode;
+use grantcentral_core::{Project, RunReport, git};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -35,10 +37,30 @@ struct RunState {
     done: bool,
 }
 
+/// A batch of flows run one after another; each flow is an ordinary run in `App::runs`.
+struct BatchState {
+    items: Vec<BatchItem>,
+    /// Bumped on every change, so pollers know when to return.
+    version: usize,
+    done: bool,
+    abort: Option<tokio::task::AbortHandle>,
+}
+
+#[derive(Clone, serde::Serialize)]
+struct BatchItem {
+    flow: String,
+    /// The run to open for this flow's result; set once it has started.
+    run: Option<String>,
+    /// queued, running, passed, failed or cancelled.
+    status: &'static str,
+    duration_ms: Option<u64>,
+}
+
 struct App {
     project: Project,
     token: String,
     runs: Mutex<HashMap<String, RunState>>,
+    batches: Mutex<HashMap<String, BatchState>>,
     /// Bumped whenever a project file is added, removed or modified on disk.
     files_version: AtomicUsize,
     changed: Notify,
@@ -71,6 +93,7 @@ pub async fn serve(project: Project, bind: IpAddr, port: u16, open_browser: bool
         project,
         token: token.clone(),
         runs: Mutex::new(HashMap::new()),
+        batches: Mutex::new(HashMap::new()),
         files_version: AtomicUsize::new(1),
         changed: Notify::new(),
     });
@@ -85,6 +108,9 @@ pub async fn serve(project: Project, bind: IpAddr, port: u16, open_browser: bool
         .route("/runs/{id}/events", get(run_events))
         .route("/runs/{id}/input", post(run_input))
         .route("/runs/{id}/cancel", post(run_cancel))
+        .route("/batches", post(start_batch))
+        .route("/batches/{id}", get(batch_state))
+        .route("/batches/{id}/cancel", post(batch_cancel))
         .route("/git/status", get(git_status))
         .route("/git/diff", get(git_diff))
         .route("/git/commit", post(git_commit))
@@ -163,9 +189,16 @@ async fn project_info(State(app): St) -> Json<Value> {
         "environments": p.environments(),
         "default_environment": p.default_environment(),
         "flows": p.flows(),
+        "tags": flow_tags(p),
         "files": p.files(),
         "git": git::is_repo(&p.root),
     }))
+}
+
+/// Every tag used by a flow that parses, for the batch tag filter.
+fn flow_tags(p: &Project) -> Vec<String> {
+    let tags: std::collections::BTreeSet<String> = p.flows().iter().filter_map(|f| p.load_flow(f).ok()).flat_map(|f| f.tags).collect();
+    tags.into_iter().collect()
 }
 
 #[derive(Deserialize)]
@@ -223,6 +256,39 @@ async fn changes(State(app): St, Query(q): Query<After>) -> Json<Value> {
     }
 }
 
+/// Starts a run and records its events under a new id. The handle yields the final report,
+/// or `None` when the run was cancelled.
+fn launch_run(app: &Arc<App>, flow: String, opts: RunOptions) -> (String, tokio::task::JoinHandle<Option<RunReport>>) {
+    let mut h = grantcentral_core::start_run(app.project.clone(), flow, opts);
+    let id = random_token()[..12].to_string();
+    app.runs
+        .lock()
+        .unwrap()
+        .insert(id.clone(), RunState { events: vec![], input: h.input.clone(), abort: h.task.abort_handle(), done: false });
+    let app2 = app.clone();
+    let rid = id.clone();
+    let handle = tokio::spawn(async move {
+        let mut report = None;
+        while let Some(ev) = h.events.recv().await {
+            let finished = matches!(ev, Event::RunFinished { .. });
+            if let Event::RunFinished { report: r } = &ev {
+                report = Some(r.clone());
+            }
+            if let Some(r) = app2.runs.lock().unwrap().get_mut(&rid) {
+                r.events.push(ev);
+                r.done |= finished;
+            }
+            app2.changed.notify_waiters();
+        }
+        if let Some(r) = app2.runs.lock().unwrap().get_mut(&rid) {
+            r.done = true;
+        }
+        app2.changed.notify_waiters();
+        report
+    });
+    (id, handle)
+}
+
 #[derive(Deserialize)]
 struct StartRun {
     flow: String,
@@ -236,28 +302,7 @@ async fn start_run(State(app): St, Json(req): Json<StartRun>) -> ApiResult<Json<
         return Err(ApiError(StatusCode::NOT_FOUND, format!("no flow {}", req.flow)));
     }
     let opts = RunOptions { environment: req.environment, vars: req.vars, ..Default::default() };
-    let mut h = grantcentral_core::start_run(app.project.clone(), req.flow, opts);
-    let id = random_token()[..12].to_string();
-    app.runs
-        .lock()
-        .unwrap()
-        .insert(id.clone(), RunState { events: vec![], input: h.input.clone(), abort: h.task.abort_handle(), done: false });
-    let app2 = app.clone();
-    let rid = id.clone();
-    tokio::spawn(async move {
-        while let Some(ev) = h.events.recv().await {
-            let finished = matches!(ev, Event::RunFinished { .. });
-            if let Some(r) = app2.runs.lock().unwrap().get_mut(&rid) {
-                r.events.push(ev);
-                r.done |= finished;
-            }
-            app2.changed.notify_waiters();
-        }
-        if let Some(r) = app2.runs.lock().unwrap().get_mut(&rid) {
-            r.done = true;
-        }
-        app2.changed.notify_waiters();
-    });
+    let (id, _) = launch_run(&app, req.flow, opts);
     Ok(Json(json!({ "id": id })))
 }
 
@@ -305,6 +350,133 @@ async fn run_cancel(State(app): St, UrlPath(id): UrlPath<String>) -> ApiResult<S
     r.done = true;
     drop(runs);
     app.changed.notify_waiters();
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Deserialize)]
+struct StartBatch {
+    /// Flow files or folders, relative to the project root. Empty: every flow.
+    #[serde(default)]
+    paths: Vec<String>,
+    #[serde(default)]
+    tags: Vec<String>,
+    #[serde(default)]
+    skip_tags: Vec<String>,
+    environment: Option<String>,
+    login: Option<LoginMode>,
+    #[serde(default)]
+    vars: std::collections::BTreeMap<String, Value>,
+}
+
+/// Resolves project-relative paths against the project's flows only, never the filesystem.
+fn picks_from_paths(project: &Project, paths: &[String]) -> Result<Vec<Pick>, ApiError> {
+    let flows = project.flows();
+    paths
+        .iter()
+        .map(|p| {
+            let p = p.replace('\\', "/");
+            let dir = p.trim_matches('/').trim_start_matches("./");
+            if flows.contains(&p) {
+                Ok(Pick::File(p))
+            } else if dir.is_empty() || dir == "." {
+                Ok(Pick::Dir(String::new()))
+            } else if flows.iter().any(|f| f.starts_with(&format!("{dir}/"))) {
+                Ok(Pick::Dir(dir.to_string()))
+            } else {
+                Err(ApiError(StatusCode::NOT_FOUND, format!("no flow or folder {p}")))
+            }
+        })
+        .collect()
+}
+
+async fn start_batch(State(app): St, Json(req): Json<StartBatch>) -> ApiResult<Json<Value>> {
+    let picks = picks_from_paths(&app.project, &req.paths)?;
+    let flows =
+        select_flows(&app.project, &picks, (&req.tags, &req.skip_tags)).map_err(|e| ApiError(StatusCode::BAD_REQUEST, format!("{e:#}")))?;
+    let opts = RunOptions { environment: req.environment, vars: req.vars, login: req.login, ..Default::default() };
+    let id = random_token()[..12].to_string();
+    let items = flows.iter().map(|f| BatchItem { flow: f.clone(), run: None, status: "queued", duration_ms: None }).collect();
+    app.batches.lock().unwrap().insert(id.clone(), BatchState { items, version: 1, done: false, abort: None });
+    let (app2, bid) = (app.clone(), id.clone());
+    let task = tokio::spawn(async move {
+        for (i, flow) in flows.into_iter().enumerate() {
+            // Flows may share test users and sessions, so they run one at a time.
+            let (rid, handle) = launch_run(&app2, flow, opts.clone());
+            app2.update_batch(&bid, |b| {
+                b.items[i].run = Some(rid);
+                b.items[i].status = "running";
+            });
+            let report = handle.await.ok().flatten();
+            app2.update_batch(&bid, |b| {
+                let it = &mut b.items[i];
+                if let Some(r) = report {
+                    it.status = if r.passed { "passed" } else { "failed" };
+                    it.duration_ms = Some(r.duration_ms);
+                } else {
+                    it.status = "cancelled";
+                }
+            });
+        }
+        app2.update_batch(&bid, |b| b.done = true);
+    });
+    if let Some(b) = app.batches.lock().unwrap().get_mut(&id) {
+        b.abort = Some(task.abort_handle());
+    }
+    Ok(Json(json!({ "id": id })))
+}
+
+impl App {
+    fn update_batch(&self, id: &str, f: impl FnOnce(&mut BatchState)) {
+        if let Some(b) = self.batches.lock().unwrap().get_mut(id) {
+            f(b);
+            b.version += 1;
+        }
+        self.changed.notify_waiters();
+    }
+}
+
+/// Long poll: returns the batch once its version is past `after`, waiting up to 25s.
+async fn batch_state(State(app): St, UrlPath(id): UrlPath<String>, Query(q): Query<After>) -> ApiResult<Json<Value>> {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(25);
+    loop {
+        let notified = app.changed.notified();
+        {
+            let batches = app.batches.lock().unwrap();
+            let b = batches.get(&id).ok_or_else(|| ApiError(StatusCode::NOT_FOUND, "no such batch".into()))?;
+            if b.version > q.after || b.done {
+                return Ok(Json(json!({ "items": b.items, "version": b.version, "done": b.done })));
+            }
+        }
+        if tokio::time::timeout_at(deadline, notified).await.is_err() {
+            let batches = app.batches.lock().unwrap();
+            let b = batches.get(&id).ok_or_else(|| ApiError(StatusCode::NOT_FOUND, "no such batch".into()))?;
+            return Ok(Json(json!({ "items": b.items, "version": b.version, "done": b.done })));
+        }
+    }
+}
+
+/// Stops the running flow and leaves the queued ones unrun.
+async fn batch_cancel(State(app): St, UrlPath(id): UrlPath<String>) -> ApiResult<StatusCode> {
+    let running = {
+        let mut batches = app.batches.lock().unwrap();
+        let b = batches.get_mut(&id).ok_or_else(|| ApiError(StatusCode::NOT_FOUND, "no such batch".into()))?;
+        if let Some(a) = b.abort.take() {
+            a.abort();
+        }
+        b.items.iter().find(|i| i.status == "running").and_then(|i| i.run.clone())
+    };
+    if let Some(rid) = running
+        && let Some(r) = app.runs.lock().unwrap().get_mut(&rid)
+    {
+        r.abort.abort();
+        r.done = true;
+    }
+    app.update_batch(&id, |b| {
+        for it in b.items.iter_mut().filter(|i| i.status == "queued" || i.status == "running") {
+            it.status = "cancelled";
+        }
+        b.done = true;
+    });
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -376,5 +548,57 @@ mod tests {
             assert!(!host_allowed(Some(h)), "{h}");
         }
         assert!(!host_allowed(None));
+    }
+}
+
+#[cfg(test)]
+mod batch_tests {
+    use super::*;
+
+    /// A project with flows/a/one.toml [smoke], flows/a/two.toml [known-finding], flows/b.toml (no tags).
+    fn project(tag: &str) -> Project {
+        let dir = std::env::temp_dir().join(format!("gc-batch-{}-{tag}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("flows/a")).unwrap();
+        let flow = |tags: &str| format!("name = \"x\"\ntags = [{tags}]\n\n[[steps]]\ntype = \"discover\"\n");
+        std::fs::write(dir.join("flows/a/one.toml"), flow("\"smoke\"")).unwrap();
+        std::fs::write(dir.join("flows/a/two.toml"), flow("\"known-finding\"")).unwrap();
+        std::fs::write(dir.join("flows/b.toml"), flow("")).unwrap();
+        Project::open(dir).unwrap()
+    }
+
+    fn select(p: &Project, paths: &[&str], tags: &[&str], skip: &[&str]) -> Result<Vec<String>, String> {
+        let paths: Vec<String> = paths.iter().map(|s| s.to_string()).collect();
+        let s = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let picks = picks_from_paths(p, &paths).map_err(|e| e.1)?;
+        select_flows(p, &picks, (&s(tags), &s(skip))).map_err(|e| e.to_string())
+    }
+
+    #[test]
+    fn no_paths_selects_every_flow() {
+        let p = project("all");
+        assert_eq!(select(&p, &[], &[], &[]).unwrap(), ["flows/a/one.toml", "flows/a/two.toml", "flows/b.toml"]);
+    }
+
+    #[test]
+    fn a_folder_selects_the_flows_under_it() {
+        let p = project("dir");
+        assert_eq!(select(&p, &["flows/a/"], &[], &[]).unwrap(), ["flows/a/one.toml", "flows/a/two.toml"]);
+        assert_eq!(select(&p, &["flows/b.toml"], &[], &[]).unwrap(), ["flows/b.toml"]);
+    }
+
+    #[test]
+    fn tags_include_and_skip_like_the_cli() {
+        let p = project("tags");
+        assert_eq!(select(&p, &[], &["smoke"], &[]).unwrap(), ["flows/a/one.toml"]);
+        assert_eq!(select(&p, &[], &[], &["known-finding"]).unwrap(), ["flows/a/one.toml", "flows/b.toml"]);
+        assert_eq!(select(&p, &["flows/a"], &[], &["smoke", "known-finding"]), Err("no flows to run".into()));
+    }
+
+    #[test]
+    fn paths_outside_the_flows_are_refused() {
+        let p = project("bad");
+        assert!(select(&p, &["../secret"], &[], &[]).is_err());
+        assert!(select(&p, &["grantcentral.toml"], &[], &[]).is_err());
     }
 }

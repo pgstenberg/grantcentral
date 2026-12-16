@@ -8,13 +8,15 @@
 
 **Blocked by:** None
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] One batch-run API endpoint that takes the same selection as the CLI (paths, tags, skip tags, environment, login driver) and reuses the CLI's run code, so the UI and `grantcentral run` select the same flows.
-- [ ] UI: a "Run all" button beside Run; "Run folder" on a folder in the tree; a tag filter (include/skip) on "Run all".
-- [ ] Results: a summary list (flow, pass/fail, duration) that updates while the batch runs, each row opening that flow's result; a stop button.
-- [ ] Batches run flows one at a time by default (flows may share test users and sessions); no parallelism option in this ticket.
-- [ ] The existing UI security model holds: token on every API call, loopback by default, Host check.
-- [ ] Docs: `docs/reference.md` "The web UI"; e2e test for run all and run by tag.
+- [x] One batch-run API endpoint that takes the same selection as the CLI (paths, tags, skip tags, environment, login driver) and reuses the CLI's run code, so the UI and `grantcentral run` select the same flows.
+- [x] UI: a "Run all" button beside Run; "Run folder" on a folder in the tree; a tag filter (include/skip) on "Run all".
+- [x] Results: a summary list (flow, pass/fail, duration) that updates while the batch runs, each row opening that flow's result; a stop button.
+- [x] Batches run flows one at a time by default (flows may share test users and sessions); no parallelism option in this ticket.
+- [x] The existing UI security model holds: token on every API call, loopback by default, Host check.
+- [x] Docs: `docs/reference.md` "The web UI"; e2e test for run all and run by tag.
+
+The e2e test is `e2e/batch-api.sh` (called at the end of `e2e/run.sh` with the default binary; needs Node 22+ for the OP and python3). It was written but not run against the OP in the implementing environment (Node 21 only); the API itself was smoke-tested by hand.
 
 Raised by the user while browsing an AIProbe report in the UI (2026-12-16).

@@ -248,6 +248,34 @@ The server checks the project files once a second, so files you add, remove or
 edit in another editor show up in the UI right away. An open file reloads only
 if it has no unsaved changes.
 
+### Running many flows
+
+The Run button runs the open flow. For batches, the UI offers the selections
+`grantcentral run` has:
+
+- **Run all** (beside Run) runs every flow in the project in the selected environment.
+- **Run folder**, on a folder heading in the flow list, runs every flow under it.
+- The **tag filter** under the editor bar applies to Run all. Click a tag to cycle it
+  through off, include (only flows with the tag) and skip (never flows with it), like
+  `--tag` and `--skip-tag`. A project that skips `known-finding` runs the rest of an AIProbe report.
+
+Flows run one at a time, because flows may share test users and sessions. The result
+panel lists each flow with its outcome and duration and updates as the batch runs;
+click a row to open that flow's steps (the Batch button returns to the list). Stop
+cancels the running flow and leaves the queued ones unrun. Run buttons are disabled while
+a run or batch is in progress.
+
+The UI calls one endpoint, and scripts that hold the token can too. `POST /api/batches`
+takes `{ "paths": [...], "tags": [...], "skip_tags": [...], "environment": "...",
+"login": "chromium", "vars": {} }`. `paths` are flow files or folders relative to the
+project root (none: every flow). The server selects with the code behind `grantcentral
+run`, so both pick the same flows; a selection that matches no flow is a 400. It returns
+`{ "id" }`. `GET /api/batches/{id}?after=N` long-polls for the batch (`items` with `flow`,
+`run`, `status` of queued, running, passed, failed or cancelled, and `duration_ms`, plus
+`version` and `done`); pass the last `version` as `after`. `run` is an ordinary run id for
+`/api/runs/{run}/events`. `POST /api/batches/{id}/cancel` stops the batch. Like every API
+call, these need the token and pass the `Host` check.
+
 ## Git
 
 The web UI shows status and diffs, commit, pull
