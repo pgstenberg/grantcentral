@@ -105,6 +105,9 @@ enum Command {
     /// Manage secrets in the OS keychain.
     #[command(subcommand)]
     Secret(SecretCommand),
+    /// Flow libraries: ready-made flows from directories listed in grantcentral.toml.
+    #[command(subcommand)]
+    Library(LibraryCommand),
     /// Serve the web UI (on 127.0.0.1 unless --bind says otherwise).
     Serve {
         /// Address to listen on; 0.0.0.0 exposes the UI to the network over plain HTTP.
@@ -130,6 +133,25 @@ enum JwkCommand {
     },
     /// Show the public JWK and thumbprints of a key file (JWK or PEM).
     Inspect { file: PathBuf },
+}
+
+#[derive(Subcommand)]
+enum LibraryCommand {
+    /// List the flows of the project's libraries (or of --path).
+    List {
+        #[arg(long)]
+        path: Option<PathBuf>,
+    },
+    /// Copy a library flow into flows/library/<library>/<id>.toml.
+    Add {
+        id: String,
+        #[arg(long)]
+        path: Option<PathBuf>,
+        #[arg(long)]
+        force: bool,
+    },
+    /// Check a library directory: library.toml and every flow (with [meta] and a unique id).
+    Check { path: PathBuf },
 }
 
 #[derive(Subcommand)]
@@ -249,6 +271,7 @@ async fn dispatch(cli: Cli) -> Result<ExitCode> {
             print_public(&jose::load_key(&file)?)?;
             Ok(ExitCode::SUCCESS)
         }
+        Command::Library(cmd) => library(&cli.project, cmd),
         Command::Secret(SecretCommand::Set { account }) => {
             let value = if std::io::stdin().is_terminal() {
                 rpassword::prompt_password(format!("Secret for {account}: "))?
@@ -327,6 +350,66 @@ fn select_flows(project: &Project, args: &[PathBuf], (tags, skip): (&[String], &
         bail!("no flows to run");
     }
     Ok(chosen)
+}
+
+/// The libraries to use: `--path`, or every one the project lists.
+fn libraries(project_dir: &Option<PathBuf>, path: Option<PathBuf>) -> Result<Vec<grantcentral_core::library::Library>> {
+    if let Some(p) = path {
+        return Ok(vec![grantcentral_core::library::load(&p)?]);
+    }
+    let project = open_project(project_dir)?;
+    if project.config.libraries.is_empty() {
+        anyhow::bail!("grantcentral.toml lists no libraries; add [[libraries]] path = \"...\" or pass --path");
+    }
+    project.config.libraries.iter().map(|l| grantcentral_core::library::load(&project.root.join(&l.path))).collect()
+}
+
+fn library(project_dir: &Option<PathBuf>, cmd: LibraryCommand) -> Result<ExitCode> {
+    match cmd {
+        LibraryCommand::List { path } => {
+            for lib in libraries(project_dir, path)? {
+                println!("{} {}", lib.file.name, lib.file.version.as_deref().unwrap_or(""));
+                for e in &lib.entries {
+                    let spec = if e.spec.is_empty() { String::new() } else { format!("  ({})", e.spec.join(", ")) };
+                    println!("  {:<32} {}{spec}", e.id, e.title);
+                    if let Some(r) = &e.refuses {
+                        println!("  {:<32} refuses: {r}", "");
+                    }
+                }
+                for (f, why) in &lib.problems {
+                    eprintln!("  skipped {f}: {why}");
+                }
+            }
+            Ok(ExitCode::SUCCESS)
+        }
+        LibraryCommand::Add { id, path, force } => {
+            let project = open_project(project_dir)?;
+            let libs = libraries(project_dir, path)?;
+            let (lib_name, flow_id) = id.split_once('/').map_or((None, id.as_str()), |(l, f)| (Some(l), f));
+            let found: Vec<_> = libs
+                .iter()
+                .filter(|l| lib_name.is_none_or(|n| l.file.name.eq_ignore_ascii_case(n)))
+                .filter(|l| l.entries.iter().any(|e| e.id == flow_id))
+                .collect();
+            match found.as_slice() {
+                [lib] => {
+                    let rel = grantcentral_core::library::add(&project.root, lib, flow_id, force)?;
+                    println!("added {rel}");
+                    Ok(ExitCode::SUCCESS)
+                }
+                [] => anyhow::bail!("no library flow with id {id}"),
+                _ => anyhow::bail!("{flow_id} is in several libraries; use <library>/{flow_id}"),
+            }
+        }
+        LibraryCommand::Check { path } => {
+            let lib = grantcentral_core::library::load(&path)?;
+            for (f, why) in &lib.problems {
+                eprintln!("{f}: {why}");
+            }
+            println!("{}: {} flow(s), {} problem(s)", lib.file.name, lib.entries.len(), lib.problems.len());
+            Ok(if lib.problems.is_empty() { ExitCode::SUCCESS } else { ExitCode::from(1) })
+        }
+    }
 }
 
 async fn run(

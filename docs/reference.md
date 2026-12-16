@@ -264,6 +264,45 @@ A JSON report (`grantcentral run --json report.json`) carries each flow's source
 - Each imported flow gets the tag `imported` and a comment naming the report it came from.
 - Existing files are not overwritten without `--force`.
 
+## Flow libraries
+
+A library is a directory of ready-made flows that a team shares, for example negative tests every IdP should pass. GrantCentral ships no library content; it reads libraries from local directories (a git checkout works). Layout:
+
+```
+my-library/
+  library.toml        name = "negative-tests", version = "1.2.0", description, source (a URL, for people)
+  flows/**/*.toml     ordinary flows, each with a [meta] table
+```
+
+```toml
+name = "PKCE is required"
+tags = ["pkce"]
+
+[meta]
+id = "pkce-required"                    # unique in the library: lowercase letters, digits, - and _
+title = "Authorization code needs PKCE"
+spec = ["RFC 9700 §2.1.1"]
+refuses = "an authorization request without code_challenge"   # what a secure server must refuse
+
+[[steps]]
+type = "authorize"
+pkce = "none"
+expect = "error"
+```
+
+List libraries in `grantcentral.toml`:
+
+```toml
+[[libraries]]
+path = "../idp-negative-tests"         # relative to the project root
+```
+
+- `grantcentral library list` shows each library's flows with their spec references and what they refuse.
+- `grantcentral library add <id>` (or `<library>/<id>` when two libraries share an id) copies the flow to `flows/library/<library>/<id>.toml`, verbatim apart from a first comment naming the library and version. It does not overwrite without `--force`.
+- `grantcentral library check <dir>` validates a library for its authors and CI: `library.toml`, every flow, and a unique `[meta].id` per flow.
+
+`--path <dir>` on `list` and `add` uses a library the project does not list.
+
 ## Using grantcentral-core as a library
 
 `grantcentral_core::run_flow(&project, "flows/x.toml", &opts, &io)` runs a flow from a project directory. To run a flow you built or generated in code, without writing files, use `run_flow_with`:

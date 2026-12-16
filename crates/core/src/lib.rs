@@ -6,6 +6,7 @@ pub mod git;
 pub mod http;
 pub mod import;
 pub mod jose;
+pub mod library;
 pub mod login;
 pub mod model;
 pub mod oauth;

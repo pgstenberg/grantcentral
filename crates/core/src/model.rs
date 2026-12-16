@@ -13,6 +13,42 @@ pub struct ProjectFile {
     pub name: Option<String>,
     /// Environment used when none is selected.
     pub default_environment: Option<String>,
+    /// Flow libraries for `grantcentral library list|add`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub libraries: Vec<LibraryRef>,
+}
+
+/// A flow library: a directory with `library.toml` and `flows/**/*.toml`.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct LibraryRef {
+    /// Directory, relative to the project root.
+    pub path: String,
+}
+
+/// `library.toml` at a library's root.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct LibraryFile {
+    pub name: String,
+    pub version: Option<String>,
+    pub description: Option<String>,
+    /// Where the library comes from (a URL), for people.
+    pub source: Option<String>,
+}
+
+/// What a library flow is, for listing and picking it.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct FlowMeta {
+    /// Unique within the library, e.g. `pkce-required`.
+    pub id: String,
+    pub title: Option<String>,
+    /// Specification references, e.g. `RFC 9700 §2.1.1`.
+    #[serde(default)]
+    pub spec: Vec<String>,
+    /// What a secure server must refuse, in one sentence.
+    pub refuses: Option<String>,
 }
 
 /// `environments/<name>.toml`, merged with an optional git-ignored `environments/<name>.local.toml`.
@@ -50,6 +86,9 @@ pub enum SecretRef {
 pub struct Flow {
     pub name: Option<String>,
     pub description: Option<String>,
+    /// Library metadata; only flows published in a library need it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub meta: Option<FlowMeta>,
     #[serde(default)]
     pub tags: Vec<String>,
     /// Default variables; environment and command-line variables override them.
