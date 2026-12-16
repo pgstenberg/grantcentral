@@ -32,7 +32,7 @@ pub async fn register(run: &mut Run<'_>, s: &RegisterStep) -> Result<Output> {
     if let Some(ss) = &s.software_statement {
         meta.insert("software_statement".into(), ss.clone().into());
     }
-    let mut req = Req { method: "POST".into(), url: ep, headers: vec![], body: Body::Json(Value::Object(meta)) };
+    let mut req = Req { method: "POST".into(), url: ep, headers: vec![], body: Body::Json(Value::Object(meta)), cookies: false };
     if let Some(iat) = &s.initial_access_token {
         req.set_header("Authorization", format!("Bearer {iat}"));
     }
@@ -80,7 +80,7 @@ pub async fn manage_client(run: &mut Run<'_>, s: &ManageClientStep) -> Result<Ou
     let rat = run.session.registration_access_token.clone().ok_or_else(|| anyhow!("no registration_access_token"))?;
     let mut req = match s.action {
         ManageAction::Read => Req::get(&uri),
-        ManageAction::Delete => Req { method: "DELETE".into(), url: uri.clone(), headers: vec![], body: Body::None },
+        ManageAction::Delete => Req { method: "DELETE".into(), url: uri.clone(), headers: vec![], body: Body::None, cookies: false },
         ManageAction::Update => {
             let mut meta = s.metadata.as_object().cloned().unwrap_or_default();
             // RFC 7592 §2.2: the request carries the client_id (and the secret, if any).
@@ -88,7 +88,7 @@ pub async fn manage_client(run: &mut Run<'_>, s: &ManageClientStep) -> Result<Ou
             if let Some(sec) = run.session.client_secret.clone() {
                 meta.entry("client_secret").or_insert(sec.into());
             }
-            Req { method: "PUT".into(), url: uri.clone(), headers: vec![], body: Body::Json(Value::Object(meta)) }
+            Req { method: "PUT".into(), url: uri.clone(), headers: vec![], body: Body::Json(Value::Object(meta)), cookies: false }
         }
     };
     req.set_header("Authorization", format!("Bearer {rat}"));
@@ -289,7 +289,7 @@ async fn send_with_token(run: &mut Run<'_>, mut req: Req, auth: ResourceAuth, to
 pub async fn userinfo(run: &mut Run<'_>, s: &UserinfoStep) -> Result<Output> {
     let ep = run.endpoint("userinfo_endpoint")?;
     let method = s.method.clone().unwrap_or_else(|| "GET".into()).to_ascii_uppercase();
-    let req = Req { method, url: ep, headers: vec![], body: Body::None };
+    let req = Req { method, url: ep, headers: vec![], body: Body::None, cookies: false };
     let token = s.access_token.clone().or_else(|| run.session.access_token.clone());
     let resp = send_with_token(run, req, ResourceAuth::Auto, token).await?;
     let mut doc = resp.doc();
@@ -338,6 +338,7 @@ pub async fn request(run: &mut Run<'_>, s: &RequestStep) -> Result<Output> {
         url: s.url.clone(),
         headers: vec![],
         body,
+        cookies: s.cookies,
     };
     for (k, v) in &s.headers {
         req.set_header(k, v.clone());

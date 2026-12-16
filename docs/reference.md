@@ -104,14 +104,15 @@ Every step accepts:
 | `audit` | metadata against RFC 9700, 9207, 10017, 8252, ... | `profile = confidential\|browser\|native` |
 | `register` / `manage_client` | RFC 7591 / RFC 7592 | `metadata`, `initial_access_token`, `action = read\|update\|delete` |
 | `authorize` | front-channel request and response | `response_type`, `response_mode`, `pkce`, `par`, `request_object`, `duplicate_params`, `request_uri`, `authorization_details`, `resource`, `acr_values`, `max_age`, `prompt`, `claims`, `dpop_jkt`, `params`, `remove`, `login`, `login_script` |
-| `token` | any grant | `grant_type` (`authorization_code`, `refresh_token`, `client_credentials`, `password`, `token_exchange`, `jwt_bearer`, `saml2_bearer`, `device_code`, or any URI), grant parameters, `assertion_claims`, `validate_access_token`, `params`, `remove` |
+| `token` | any grant | `grant_type` (`authorization_code`, `refresh_token`, `client_credentials`, `password`, `token_exchange`, `jwt_bearer`, `saml2_bearer`, `device_code`, or any URI), grant parameters, `assertion_claims`, `validate_access_token`, `headers`, `params`, `remove` |
 | `device` | RFC 8628 with polling | `scope`, `poll`, `login`, `login_script` (`{{ session.user_code }}` is available) |
 | `introspect` | RFC 7662, JWT responses per RFC 9701 | `token`, `token_type_hint`, `jwt_response` |
 | `revoke` | RFC 7009 | `token`, `token_type_hint` |
 | `userinfo` | OIDC UserInfo, JSON or JWT | `method`, `access_token` |
-| `request` | call a protected resource | `url`, `method`, `headers`, `json`/`form`/`body`, `auth = auto\|bearer\|bearer_body\|bearer_query\|dpop\|none` |
+| `request` | call a protected resource, or any URL | `url`, `method`, `headers`, `json`/`form`/`body`, `auth = auto\|bearer\|bearer_body\|bearer_query\|dpop\|none`, `cookies` |
 | `validate_jwt` | ID token, RFC 9068 access token, or generic JWT | `token`, `profile`, `audience` |
 | `wait` | sleep | `seconds` |
+| `browse` | open a page in the user agent, run a script, describe where it stopped | `url`, `login = chromium\|http`, `login_script`, `timeout`; result: `url`, `title`, `status`, `text`, `forms` |
 
 `params` adds or replaces request parameters and `remove` drops default ones.
 Together they make it easy to send malformed requests on purpose.
@@ -144,6 +145,36 @@ checks are reported without failing it.
 | `chromium` | Headless Chromium runs `login_script` and intercepts the navigation to the redirect URI, so non-loopback redirect URIs work too. Failures save a screenshot to `.grantcentral/screenshots/`. |
 | `http` | Follows redirects with a cookie jar; for test IdPs or SSO sessions that need no form. |
 | `manual` | Prints the URL and waits for you to paste the redirected URL. |
+
+### Continuing a browser session over HTTP
+
+Each flow has one cookie jar for its user agent. Logins (`chromium` and `http`) and `browse` steps add the cookies they end up with; a `request` step with `cookies = true` sends the jar's cookies for its URL and keeps the ones the response sets. Nothing else uses the jar, so flows without `cookies = true` behave as before. Together with `browse`, this tests multi-step logins: stop at a page, then resubmit its form with a field changed or missing.
+
+```toml
+[[steps]]
+id = "otp_page"
+type = "browse"
+url = "{{ session.metadata.authorization_endpoint }}?client_id={{ client.client_id }}&response_type=code&scope=openid&redirect_uri={{ client.redirect_uri }}"
+login = "chromium"
+login_script = [
+  { fill = "#username", value = "{{ username }}" },
+  { fill = "#password", value = "{{ secrets.password }}" },
+  { click = "[type=submit]" },
+  { wait = "form" },
+]
+assert = ["forms | length > 0"]
+
+[[steps]]
+name = "an empty second factor is refused"
+type = "request"
+url = "{{ steps.otp_page.forms[0].action }}"
+auth = "none"
+cookies = true
+form = { otp = "" }
+expect = "error"
+```
+
+`steps.<id>.forms` lists each form's absolute `action`, `method`, `id` and `fields` (inputs, textareas and selects with their values, hidden ones included). Sent cookies appear in the report's request headers.
 
 `grantcentral run --login chromium` overrides every step, which is the usual
 setting for CI. Point `--chrome` or `CHROME` at the browser, and add

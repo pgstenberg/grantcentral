@@ -92,6 +92,9 @@ pub async fn token(run: &mut Run<'_>, s: &TokenStep) -> Result<Output> {
 
     let mut req = Req::form(&ep, f);
     authenticate(run, &mut req, &ep)?;
+    for (k, v) in &s.headers {
+        req.set_header(k, v.clone());
+    }
     let resp = send_dpop(run, req, None).await?;
     handle_token_response(run, resp, &grant, s.validate_access_token).await
 }

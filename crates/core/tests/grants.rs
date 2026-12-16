@@ -323,6 +323,11 @@ endpoints = {{ token_endpoint = "{}/token" }}
         }
         for s in v["steps"].as_array_mut().unwrap() {
             s["duration_ms"] = Value::Null;
+            s["result"]["headers"]["date"] = Value::Null;
+            for e in s["exchanges"].as_array_mut().unwrap() {
+                e["duration_ms"] = Value::Null;
+                e["response_headers"].as_array_mut().unwrap().retain(|h| h[0] != "date");
+            }
         }
         v
     };
@@ -331,4 +336,81 @@ endpoints = {{ token_endpoint = "{}/token" }}
     assert_eq!(sent.len(), 2);
     assert!(sent.iter().all(|r| form(r)["client_secret"] == "s3cr3t-value"));
     assert!(!serde_json::to_string(&from_memory.redacted()).unwrap().contains("s3cr3t-value"));
+}
+
+/// A `browse` step keeps the user agent's cookies; a `request` step with `cookies = true` sends
+/// them back (and one without does not), so a flow can resubmit a login form with changed fields.
+/// Token steps send extra headers.
+#[tokio::test]
+async fn browse_then_request_with_cookies_and_token_headers() {
+    use wiremock::matchers::{body_string_contains, header};
+    let server = MockServer::start().await;
+    let base = server.uri();
+    Mock::given(method("GET"))
+        .and(path("/start"))
+        .respond_with(ResponseTemplate::new(302).insert_header("location", "/form").insert_header("set-cookie", "SID=s-123; Path=/"))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/form"))
+        .and(header("cookie", "SID=s-123"))
+        .respond_with(ResponseTemplate::new(200).set_body_string(
+            r#"<html><title>Second factor</title><form action="/submit" method="post"><input type="hidden" name="step" value="otp"><input name="code"></form></html>"#,
+        ))
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/submit"))
+        .and(header("cookie", "SID=s-123"))
+        .and(body_string_contains("step=otp"))
+        .respond_with(ResponseTemplate::new(200).set_body_string("ok"))
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/token"))
+        .and(header("x-forwarded-user", "alice"))
+        .respond_with(token_response())
+        .mount(&server)
+        .await;
+    let flow = format!(
+        r#"
+[client]
+issuer = "{ISSUER}"
+client_id = "c1"
+endpoints = {{ token_endpoint = "{base}/token" }}
+
+[[steps]]
+id = "page"
+type = "browse"
+url = "{base}/start"
+login = "http"
+assert = ["title == 'Second factor'", "forms[0].fields.step == 'otp'", "status == 200"]
+
+[[steps]]
+id = "resubmit"
+type = "request"
+url = "{{{{ steps.page.forms[0].action }}}}"
+auth = "none"
+cookies = true
+form = {{ step = "{{{{ steps.page.forms[0].fields.step }}}}", code = "" }}
+assert = ["status == 200"]
+
+[[steps]]
+id = "no_cookies"
+type = "request"
+url = "{base}/submit"
+auth = "none"
+form = {{ step = "otp" }}
+expect = "error"
+
+[[steps]]
+type = "token"
+grant_type = "client_credentials"
+headers = {{ X-Forwarded-User = "alice" }}
+"#
+    );
+    let (r, _) = run(&flow, &[]).await;
+    assert_passed(&r);
+    let resubmit = &r.steps[1];
+    assert!(serde_json::to_string(resubmit).unwrap().contains("SID=s-123"), "the sent cookie is in the report");
 }

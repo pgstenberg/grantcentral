@@ -15,7 +15,7 @@ pub use endpoints::parse_www_authenticate;
 use crate::engine::{Output, Run};
 use crate::http::{Body, Req, Resp};
 use crate::jose;
-use crate::model::{AuthMethod, Params, StepKind};
+use crate::model::{AuthMethod, LoginMode, Params, StepKind};
 use crate::report::Severity::{Error, Info, Warning};
 use anyhow::{Context, Result, anyhow, bail};
 use serde_json::{Value, json};
@@ -42,6 +42,12 @@ pub async fn execute(run: &mut Run<'_>, kind: &StepKind) -> Result<Output> {
         StepKind::Userinfo(s) => endpoints::userinfo(run, s).await,
         StepKind::Request(s) => endpoints::request(run, s).await,
         StepKind::ValidateJwt(s) => endpoints::validate_jwt(run, s).await,
+        StepKind::Browse(s) => {
+            let mode =
+                run.opts.login.filter(|m| matches!(m, LoginMode::Chromium | LoginMode::Http)).or(s.login).unwrap_or(LoginMode::Chromium);
+            let timeout = std::time::Duration::from_secs(s.timeout.unwrap_or(60));
+            Ok(Output::ok(crate::login::browse(run, mode, &s.url, &s.login_script, timeout).await?))
+        }
         StepKind::Wait(s) => {
             tokio::time::sleep(std::time::Duration::from_secs_f64(s.seconds.max(0.0))).await;
             Ok(Output::ok(json!({})))

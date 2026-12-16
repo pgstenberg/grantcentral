@@ -4,10 +4,11 @@
 
 use crate::model::ClientConfig;
 use anyhow::{Context, Result};
+use reqwest::cookie::{CookieStore, Jar};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::path::Path;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -39,14 +40,16 @@ pub struct Req {
     pub url: String,
     pub headers: Vec<(String, String)>,
     pub body: Body,
+    /// Send the flow's cookies for this URL and keep the ones the response sets.
+    pub cookies: bool,
 }
 
 impl Req {
     pub fn get(url: impl Into<String>) -> Self {
-        Req { method: "GET".into(), url: url.into(), headers: vec![], body: Body::None }
+        Req { method: "GET".into(), url: url.into(), headers: vec![], body: Body::None, cookies: false }
     }
     pub fn form(url: impl Into<String>, form: Vec<(String, String)>) -> Self {
-        Req { method: "POST".into(), url: url.into(), headers: vec![], body: Body::Form(form) }
+        Req { method: "POST".into(), url: url.into(), headers: vec![], body: Body::Form(form), cookies: false }
     }
     pub fn header(mut self, k: &str, v: impl Into<String>) -> Self {
         self.set_header(k, v);
@@ -96,6 +99,11 @@ pub fn plain_client() -> Result<Client> {
 
 pub struct Http {
     client: reqwest::Client,
+    /// Same settings, plus the flow's cookie jar: only for steps that ask for cookies.
+    cookie_client: reqwest::Client,
+    /// Cookies of the flow's user agent: login drivers add theirs, `request` steps with
+    /// `cookies = true` send and update them. Nothing else reads or writes it.
+    jar: Arc<Jar>,
     log: Mutex<Vec<Exchange>>,
 }
 
@@ -125,7 +133,18 @@ pub fn client_builder(cfg: &ClientConfig, root: &Path) -> Result<reqwest::Client
 
 impl Http {
     pub fn new(cfg: &ClientConfig, root: &Path) -> Result<Self> {
-        Ok(Http { client: client_builder(cfg, root)?.build()?, log: Mutex::new(vec![]) })
+        let jar = Arc::new(Jar::default());
+        Ok(Http {
+            client: client_builder(cfg, root)?.build()?,
+            cookie_client: client_builder(cfg, root)?.cookie_provider(jar.clone()).build()?,
+            jar,
+            log: Mutex::new(vec![]),
+        })
+    }
+
+    /// The flow's cookie jar (see [`Http`]).
+    pub fn jar(&self) -> &Arc<Jar> {
+        &self.jar
     }
 
     /// Forgets the most recent exchange (repetitive device-flow polls).
@@ -134,8 +153,20 @@ impl Http {
     }
 
     pub async fn send(&self, req: &Req) -> Result<Resp> {
+        if !req.cookies {
+            return self.send_via(&self.client, req, vec![]).await;
+        }
+        let mut recorded = vec![];
+        if let Some(v) = url::Url::parse(&req.url).ok().and_then(|u| self.jar.cookies(&u)) {
+            recorded.push(("cookie".to_string(), String::from_utf8_lossy(v.as_bytes()).into_owned()));
+        }
+        self.send_via(&self.cookie_client, req, recorded).await
+    }
+
+    /// `recorded`: headers the client adds itself (cookies), shown in the exchange only.
+    async fn send_via(&self, client: &reqwest::Client, req: &Req, recorded: Vec<(String, String)>) -> Result<Resp> {
         let method = reqwest::Method::from_bytes(req.method.as_bytes()).context("invalid HTTP method")?;
-        let mut rb = self.client.request(method, &req.url);
+        let mut rb = client.request(method, &req.url);
         let mut headers = req.headers.clone();
         let body_text = match &req.body {
             Body::None => None,
@@ -162,10 +193,12 @@ impl Http {
             rb = rb.body(b.clone());
         }
         let start = Instant::now();
+        let mut request_headers = headers;
+        request_headers.extend(recorded);
         let mut ex = Exchange {
             method: req.method.clone(),
             url: req.url.clone(),
-            request_headers: headers,
+            request_headers,
             request_body: body_text,
             status: 0,
             response_headers: vec![],
