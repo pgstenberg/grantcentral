@@ -416,7 +416,7 @@ fn junit_xml(reports: &[RunReport]) -> Result<String> {
                 status.set_message(f.clone());
                 let mut detail = String::new();
                 for c in s.checks.iter().filter(|c| !c.passed) {
-                    detail.push_str(&format!("check {}: {} {}\n", c.name, c.detail, c.spec.as_deref().unwrap_or("")));
+                    detail.push_str(&format!("check {} [{}]: {} {}\n", c.name, c.id, c.detail, c.spec.as_deref().unwrap_or("")));
                 }
                 for a in s.assertions.iter().filter(|a| !a.passed) {
                     detail.push_str(&format!("assert {} {}\n", a.expr, a.message.as_deref().unwrap_or("")));

@@ -16,6 +16,10 @@ pub enum Severity {
 /// A built-in protocol check, e.g. "state matches" or "issuer matches (RFC 8414 §3.3)".
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Check {
+    /// Stable identifier, for example `pkce.required` or `id_token.iss`. Changes only in a
+    /// breaking release; `name` may be reworded at any time. Empty in reports from before ids.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub id: String,
     pub name: String,
     pub passed: bool,
     pub severity: Severity,

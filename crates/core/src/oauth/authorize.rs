@@ -39,7 +39,14 @@ pub async fn authorize(run: &mut Run<'_>, s: &AuthorizeStep) -> Result<Output> {
         None
     };
     if url::Url::parse(&redirect).is_ok_and(|u| u.host_str() == Some("localhost")) {
-        run.check("loopback redirect uses an IP literal", false, Info, "localhost is NOT RECOMMENDED", Some("RFC 8252 §8.3"));
+        run.check(
+            "authorize.redirect.loopback_ip",
+            "loopback redirect uses an IP literal",
+            false,
+            Info,
+            "localhost is NOT RECOMMENDED",
+            Some("RFC 8252 §8.3"),
+        );
     }
 
     let response_type = s.response_type.clone().unwrap_or_else(|| "code".into());
@@ -87,7 +94,14 @@ pub async fn authorize(run: &mut Run<'_>, s: &AuthorizeStep) -> Result<Output> {
     }
     apply_overrides(&mut p, &s.params, &s.remove);
     if rt_parts.contains(&"token") {
-        run.check("implicit grant avoided", false, Warning, format!("response_type {response_type}"), Some("RFC 9700 §2.1.2"));
+        run.check(
+            "implicit.avoided",
+            "implicit grant avoided",
+            false,
+            Warning,
+            format!("response_type {response_type}"),
+            Some("RFC 9700 §2.1.2"),
+        );
     }
 
     // What the session remembers for the callback and the token request.
@@ -133,10 +147,17 @@ pub async fn authorize(run: &mut Run<'_>, s: &AuthorizeStep) -> Result<Output> {
             return Ok(Output { doc, error: oauth_error(&resp).map(|e| format!("pushed authorization request: {e}")) });
         }
         let body = resp.json().unwrap_or(Value::Null);
-        run.check("PAR responds 201 Created", resp.status == 201, Warning, format!("HTTP {}", resp.status), Some("RFC 9126 §2.2"));
+        run.check(
+            "par.status",
+            "PAR responds 201 Created",
+            resp.status == 201,
+            Warning,
+            format!("HTTP {}", resp.status),
+            Some("RFC 9126 §2.2"),
+        );
         let request_uri = body["request_uri"].as_str().map(str::to_string);
-        run.check("PAR request_uri present", request_uri.is_some(), Error, "", Some("RFC 9126 §2.2"));
-        run.check("PAR expires_in present", body["expires_in"].is_number(), Warning, "", Some("RFC 9126 §2.2"));
+        run.check("par.request_uri.present", "PAR request_uri present", request_uri.is_some(), Error, "", Some("RFC 9126 §2.2"));
+        run.check("par.expires_in.present", "PAR expires_in present", body["expires_in"].is_number(), Warning, "", Some("RFC 9126 §2.2"));
         let request_uri = request_uri.ok_or_else(|| anyhow!("PAR response has no request_uri"))?;
         run.session.request_uri = Some(request_uri.clone());
         outer = vec![("client_id".into(), client_id.clone()), ("request_uri".into(), request_uri)];
@@ -156,19 +177,36 @@ pub async fn authorize(run: &mut Run<'_>, s: &AuthorizeStep) -> Result<Output> {
 
     // Checks that apply to success and error responses alike.
     if let Some(sent_state) = &run.session.state.clone() {
-        run.check("state matches", q("state").as_ref() == Some(sent_state), Error, "", Some("RFC 6749 §4.1.2, RFC 9700 §2.1"));
+        run.check(
+            "authorize.state",
+            "state matches",
+            q("state").as_ref() == Some(sent_state),
+            Error,
+            "",
+            Some("RFC 6749 §4.1.2, RFC 9700 §2.1"),
+        );
     }
     let issuer = run.issuer().ok();
     let advertised = run.meta("authorization_response_iss_parameter_supported") == Some(&Value::Bool(true));
     // RFC 9207 §4: with an ID token in the response its `iss` claim does the job, so the parameter may be omitted.
     let has_id_token = q("id_token").is_some();
     match (q("iss"), &issuer) {
-        (Some(got), Some(iss)) => run.check("iss matches the issuer", &got == iss, Error, format!("got {got}"), Some("RFC 9207 §2.4")),
-        (None, _) if has_id_token => {
-            run.check("iss present", true, Info, "omitted; the ID token's iss claim identifies the issuer", Some("RFC 9207 §4"))
+        (Some(got), Some(iss)) => {
+            run.check("authorize.iss.matches", "iss matches the issuer", &got == iss, Error, format!("got {got}"), Some("RFC 9207 §2.4"))
         }
-        (None, _) if advertised => run.check("iss present", false, Error, "advertised but missing", Some("RFC 9207 §2.4")),
+        (None, _) if has_id_token => run.check(
+            "authorize.iss.present",
+            "iss present",
+            true,
+            Info,
+            "omitted; the ID token's iss claim identifies the issuer",
+            Some("RFC 9207 §4"),
+        ),
+        (None, _) if advertised => {
+            run.check("authorize.iss.present", "iss present", false, Error, "advertised but missing", Some("RFC 9207 §2.4"))
+        }
         (None, _) => run.check(
+            "authorize.iss.present",
             "iss present",
             false,
             Info,
@@ -185,7 +223,7 @@ pub async fn authorize(run: &mut Run<'_>, s: &AuthorizeStep) -> Result<Output> {
 
     if rt_parts.contains(&"code") {
         let code = q("code");
-        run.check("code present", code.is_some(), Error, "", Some("RFC 6749 §4.1.2"));
+        run.check("authorize.code.present", "code present", code.is_some(), Error, "", Some("RFC 6749 §4.1.2"));
         run.session.code = code;
     }
     // Front-channel tokens (implicit and hybrid flows).
@@ -198,7 +236,14 @@ pub async fn authorize(run: &mut Run<'_>, s: &AuthorizeStep) -> Result<Output> {
         let code = run.session.code.clone();
         let claims = super::validate_id_token(run, &idt, at.as_deref(), code.as_deref(), true).await?;
         if let Some(iss) = q("iss") {
-            run.check("iss parameter matches the ID token iss", claims["iss"].as_str() == Some(&iss), Error, "", Some("RFC 9207 §2.4"));
+            run.check(
+                "authorize.iss.id_token",
+                "iss parameter matches the ID token iss",
+                claims["iss"].as_str() == Some(&iss),
+                Error,
+                "",
+                Some("RFC 9207 §2.4"),
+            );
         }
         doc["claims"] = json!({ "id_token": claims });
         run.session.id_token_claims = Some(claims);

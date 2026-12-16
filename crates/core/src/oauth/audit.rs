@@ -24,8 +24,8 @@ pub fn audit_metadata(meta: &Value, profile: &str) -> Result<Vec<Check>> {
     }
     let public = profile != "confidential";
     let mut out = vec![];
-    let mut check = |name: &str, passed: bool, severity: Severity, detail: String, spec: &str| {
-        out.push(Check { name: name.into(), passed, severity, detail, spec: Some(spec.into()) });
+    let mut check = |id: &str, name: &str, passed: bool, severity: Severity, detail: String, spec: &str| {
+        out.push(Check { id: id.into(), name: name.into(), passed, severity, detail, spec: Some(spec.into()) });
     };
     let strs = |k: &str| -> Vec<String> {
         meta[k].as_array().map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_string)).collect()).unwrap_or_default()
@@ -34,6 +34,7 @@ pub fn audit_metadata(meta: &Value, profile: &str) -> Result<Vec<Check>> {
 
     let pkce = strs("code_challenge_methods_supported");
     check(
+        "audit.pkce.s256",
         "PKCE S256 supported",
         pkce.iter().any(|m| m == "S256"),
         if public { Error } else { Warning },
@@ -41,16 +42,24 @@ pub fn audit_metadata(meta: &Value, profile: &str) -> Result<Vec<Check>> {
         if public { "RFC 10017, RFC 8252 §8.1, RFC 9700 §2.1.1" } else { "RFC 7636, RFC 9700 §2.1.1" },
     );
     if pkce.iter().any(|m| m == "plain") {
-        check("PKCE plain not offered", false, Info, "plain gives no protection when the challenge leaks".into(), "RFC 9700 §2.1.1");
+        check(
+            "audit.pkce.plain",
+            "PKCE plain not offered",
+            false,
+            Info,
+            "plain gives no protection when the challenge leaks".into(),
+            "RFC 9700 §2.1.1",
+        );
     }
 
     let implicit: Vec<String> = strs("response_types_supported").into_iter().filter(|t| t.split(' ').any(|p| p == "token")).collect();
-    check("implicit grant not offered", implicit.is_empty(), Warning, implicit.join(", "), "RFC 9700 §2.1.2");
+    check("audit.implicit", "implicit grant not offered", implicit.is_empty(), Warning, implicit.join(", "), "RFC 9700 §2.1.2");
 
     let grants = strs("grant_types_supported");
-    check("password grant not offered", !grants.iter().any(|g| g == "password"), Warning, String::new(), "RFC 9700 §2.4");
+    check("audit.password", "password grant not offered", !grants.iter().any(|g| g == "password"), Warning, String::new(), "RFC 9700 §2.4");
 
     check(
+        "audit.iss_parameter",
         "iss in authorization responses",
         meta["authorization_response_iss_parameter_supported"] == Value::Bool(true),
         Warning,
@@ -64,18 +73,26 @@ pub fn audit_metadata(meta: &Value, profile: &str) -> Result<Vec<Check>> {
         ("introspection_endpoint_auth_signing_alg_values_supported", "RFC 8414 §2"),
     ] {
         if strs(k).iter().any(|a| a == "none") {
-            check(&format!("{k} excludes none"), false, Error, "\"none\" MUST NOT be used".into(), spec);
+            check(&format!("audit.{k}.none"), &format!("{k} excludes none"), false, Error, "\"none\" MUST NOT be used".into(), spec);
         }
     }
     for k in ["request_object_signing_alg_values_supported", "id_token_signing_alg_values_supported"] {
         if strs(k).iter().any(|a| a == "none") {
-            check(&format!("{k} excludes none"), false, Warning, "unsigned JWTs are accepted".into(), "RFC 8725 §3.1, RFC 9101 §10");
+            check(
+                &format!("audit.{k}.none"),
+                &format!("{k} excludes none"),
+                false,
+                Warning,
+                "unsigned JWTs are accepted".into(),
+                "RFC 8725 §3.1, RFC 9101 §10",
+            );
         }
     }
 
     let auth_methods = strs("token_endpoint_auth_methods_supported");
     let strong = auth_methods.iter().any(|m| ["private_key_jwt", "tls_client_auth", "self_signed_tls_client_auth"].contains(&m.as_str()));
     check(
+        "audit.client_auth.asymmetric",
         "asymmetric client authentication offered",
         strong,
         Info,
@@ -86,6 +103,7 @@ pub fn audit_metadata(meta: &Value, profile: &str) -> Result<Vec<Check>> {
     let sender_constrained =
         has("dpop_signing_alg_values_supported") || meta["tls_client_certificate_bound_access_tokens"] == Value::Bool(true);
     check(
+        "audit.sender_constrained",
         "sender-constrained tokens offered",
         sender_constrained,
         if public { Warning } else { Info },
@@ -93,11 +111,19 @@ pub fn audit_metadata(meta: &Value, profile: &str) -> Result<Vec<Check>> {
         if public { "RFC 9700 §2.2, RFC 10017, RFC 9449, RFC 8705" } else { "RFC 9700 §2.2, RFC 9449, RFC 8705" },
     );
 
-    check("pushed authorization requests offered", has("pushed_authorization_request_endpoint"), Info, String::new(), "RFC 9126");
-    check("revocation endpoint offered", has("revocation_endpoint"), Info, String::new(), "RFC 7009");
-    check("introspection endpoint offered", has("introspection_endpoint"), Info, String::new(), "RFC 7662");
+    check(
+        "audit.par",
+        "pushed authorization requests offered",
+        has("pushed_authorization_request_endpoint"),
+        Info,
+        String::new(),
+        "RFC 9126",
+    );
+    check("audit.revocation", "revocation endpoint offered", has("revocation_endpoint"), Info, String::new(), "RFC 7009");
+    check("audit.introspection", "introspection endpoint offered", has("introspection_endpoint"), Info, String::new(), "RFC 7662");
     if has("device_authorization_endpoint") {
         check(
+            "audit.device",
             "cross-device flow present",
             true,
             Info,
@@ -106,7 +132,14 @@ pub fn audit_metadata(meta: &Value, profile: &str) -> Result<Vec<Check>> {
         );
     }
     if public && profile == "browser" {
-        check("refresh token rotation", true, Info, "not visible in metadata; the refresh-rotation flow tests it".into(), "RFC 10017");
+        check(
+            "audit.refresh_rotation",
+            "refresh token rotation",
+            true,
+            Info,
+            "not visible in metadata; the refresh-rotation flow tests it".into(),
+            "RFC 10017",
+        );
     }
     Ok(out)
 }

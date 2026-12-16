@@ -224,6 +224,99 @@ The web UI shows status and diffs, commit, pull
 SSH keys and credential helpers work as they do in your terminal. Branching
 and conflict resolution are left to your usual git tools.
 
+## Check ids
+
+Every check in a report has a stable `id` next to its `name`. Names are written for people and may be reworded in any release; ids change only in a breaking release, so use ids to track a check across runs and upgrades (JSON reports, JUnit failure text, library callers). `{k}`, `{ep}` and `{claim}` stand for the field, endpoint or claim the check is about; `<what>.signature` is the signature check of a server-signed JWT (`id_token`, `access_token`, `introspection_response`, ...).
+
+| Id | Name |
+|---|---|
+| `access_token.client_id` | client_id matches |
+| `access_token.exp` | not expired |
+| `access_token.iss` | iss matches the issuer |
+| `access_token.jwt` | access token is a JWT |
+| `access_token.typ` | typ is at+jwt |
+| `access_token.{claim}.present` | {claim} present |
+| `audit.client_auth.asymmetric` | asymmetric client authentication offered |
+| `audit.device` | cross-device flow present |
+| `audit.implicit` | implicit grant not offered |
+| `audit.introspection` | introspection endpoint offered |
+| `audit.iss_parameter` | iss in authorization responses |
+| `audit.par` | pushed authorization requests offered |
+| `audit.password` | password grant not offered |
+| `audit.pkce.plain` | PKCE plain not offered |
+| `audit.pkce.s256` | PKCE S256 supported |
+| `audit.refresh_rotation` | refresh token rotation |
+| `audit.revocation` | revocation endpoint offered |
+| `audit.sender_constrained` | sender-constrained tokens offered |
+| `audit.{k}.none` | {k} excludes none |
+| `authorize.code.present` | code present |
+| `authorize.iss.id_token` | iss parameter matches the ID token iss |
+| `authorize.iss.matches` | iss matches the issuer |
+| `authorize.iss.present` | iss present |
+| `authorize.redirect.loopback_ip` | loopback redirect uses an IP literal |
+| `authorize.state` | state matches |
+| `device.user_code.entropy` | user code has enough entropy |
+| `device.user_code.lifetime` | user code is short-lived |
+| `device.{k}.present` | {k} present |
+| `discovery.issuer.form` | issuer has no query or fragment |
+| `discovery.issuer.matches` | issuer matches |
+| `discovery.jwks.keys` | JWKS has a keys array |
+| `discovery.jwks_uri.present` | jwks_uri present |
+| `discovery.response_types_supported.present` | response_types_supported present |
+| `discovery.signed_metadata.iss` | signed_metadata iss matches (signature not verified) |
+| `discovery.tls` | endpoints use TLS |
+| `discovery.{ep}.present` | {ep} present |
+| `id_token.at_hash` | at_hash matches |
+| `id_token.at_hash.present` | at_hash present |
+| `id_token.aud` | ID token aud contains the client_id |
+| `id_token.auth_time.present` | auth_time present (max_age was requested) |
+| `id_token.azp` | ID token azp is the client_id |
+| `id_token.c_hash` | c_hash matches |
+| `id_token.exp` | ID token not expired |
+| `id_token.iat.present` | ID token iat present |
+| `id_token.iss` | ID token iss matches the issuer |
+| `id_token.nonce` | ID token nonce matches |
+| `id_token.sub.present` | ID token sub present |
+| `implicit.avoided` | implicit grant avoided |
+| `introspect.active` | active is a boolean |
+| `introspect.cnf.jkt` | cnf.jkt matches the DPoP key |
+| `introspect.cnf.x5t` | cnf.x5t#S256 matches the client certificate |
+| `introspect.jwt.aud` | aud is the client_id |
+| `introspect.jwt.content_type` | content type is application/token-introspection+jwt |
+| `introspect.jwt.iss` | iss matches the issuer |
+| `introspect.jwt.typ` | typ is token-introspection+jwt |
+| `jwt.aud` | aud matches |
+| `jwt.exp` | not expired |
+| `jwt.nbf` | not before nbf |
+| `manage.client_id.matches` | client_id matches |
+| `manage.delete.status` | responds 204 No Content |
+| `par.expires_in.present` | PAR expires_in present |
+| `par.request_uri.present` | PAR request_uri present |
+| `par.status` | PAR responds 201 Created |
+| `password.avoided` | password grant avoided |
+| `refresh.rotated` | refresh token rotated |
+| `register.client_id.present` | client_id present |
+| `register.client_secret_expires_at.present` | client_secret_expires_at present |
+| `register.management` | client management supported |
+| `register.status` | responds 201 Created |
+| `resource.query_token.avoided` | bearer token in query avoided |
+| `resource_metadata.authorization_servers` | authorization_servers lists the issuer |
+| `resource_metadata.resource.matches` | resource matches |
+| `revoke.status` | responds 200 OK |
+| `token.access_token.present` | access_token present |
+| `token.cnf.jkt` | cnf.jkt matches the DPoP key |
+| `token.cnf.x5t` | cnf.x5t#S256 matches the client certificate |
+| `token.cnf.x5t.present` | access token is certificate-bound |
+| `token.expires_in.present` | expires_in present |
+| `token.no_store` | Cache-Control: no-store |
+| `token.token_type.bearer` | token_type is Bearer |
+| `token.token_type.dpop` | token_type is DPoP |
+| `token.token_type.present` | token_type present |
+| `token_exchange.issued_token_type.present` | issued_token_type present |
+| `userinfo.iss` | UserInfo iss matches |
+| `userinfo.sub` | sub matches the ID token |
+| `<what>.signature` | &lt;what&gt; signature verifies |
+
 ## Specification coverage
 
 "e2e NN" refers to `e2e/project/flows/NN-*.toml`, which runs against a real

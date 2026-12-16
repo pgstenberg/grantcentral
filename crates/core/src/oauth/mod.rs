@@ -289,19 +289,54 @@ pub(crate) async fn handle_token_response(run: &mut Run<'_>, resp: Resp, grant: 
         return Ok(Output { doc, error: Some("token response is not JSON (RFC 6749 §5.1)".into()) });
     };
     let at = body["access_token"].as_str().map(str::to_string);
-    run.check("access_token present", at.is_some(), Error, "", Some("RFC 6749 §5.1"));
+    run.check("token.access_token.present", "access_token present", at.is_some(), Error, "", Some("RFC 6749 §5.1"));
     let tt = body["token_type"].as_str().unwrap_or("");
-    run.check("token_type present", !tt.is_empty(), Error, "", Some("RFC 6749 §5.1"));
+    run.check("token.token_type.present", "token_type present", !tt.is_empty(), Error, "", Some("RFC 6749 §5.1"));
     let no_store = resp.header("cache-control").is_some_and(|c| c.to_ascii_lowercase().contains("no-store"));
-    run.check("Cache-Control: no-store", no_store, Warning, resp.header("cache-control").unwrap_or("absent"), Some("RFC 6749 §5.1"));
+    run.check(
+        "token.no_store",
+        "Cache-Control: no-store",
+        no_store,
+        Warning,
+        resp.header("cache-control").unwrap_or("absent"),
+        Some("RFC 6749 §5.1"),
+    );
     if dpop_enabled(run) {
-        run.check("token_type is DPoP", tt.eq_ignore_ascii_case("dpop"), Error, format!("got {tt:?}"), Some("RFC 9449 §5"));
+        run.check(
+            "token.token_type.dpop",
+            "token_type is DPoP",
+            tt.eq_ignore_ascii_case("dpop"),
+            Error,
+            format!("got {tt:?}"),
+            Some("RFC 9449 §5"),
+        );
     } else if !tt.is_empty() && grant != URN_TOKEN_EXCHANGE {
-        run.check("token_type is Bearer", tt.eq_ignore_ascii_case("bearer"), Warning, format!("got {tt:?}"), Some("RFC 6750 §4"));
+        run.check(
+            "token.token_type.bearer",
+            "token_type is Bearer",
+            tt.eq_ignore_ascii_case("bearer"),
+            Warning,
+            format!("got {tt:?}"),
+            Some("RFC 6750 §4"),
+        );
     }
-    run.check("expires_in present", body["expires_in"].is_number(), Info, "", Some("RFC 6749 §5.1 (RECOMMENDED)"));
+    run.check(
+        "token.expires_in.present",
+        "expires_in present",
+        body["expires_in"].is_number(),
+        Info,
+        "",
+        Some("RFC 6749 §5.1 (RECOMMENDED)"),
+    );
     if grant == URN_TOKEN_EXCHANGE {
-        run.check("issued_token_type present", body["issued_token_type"].is_string(), Error, "", Some("RFC 8693 §2.2.1"));
+        run.check(
+            "token_exchange.issued_token_type.present",
+            "issued_token_type present",
+            body["issued_token_type"].is_string(),
+            Error,
+            "",
+            Some("RFC 8693 §2.2.1"),
+        );
     }
 
     let new_rt = body["refresh_token"].as_str().map(str::to_string);
@@ -312,6 +347,7 @@ pub(crate) async fn handle_token_response(run: &mut Run<'_>, resp: Resp, grant: 
         let constrained = dpop_enabled(run) || run.uses_mtls();
         let severity = if public && !constrained { Warning } else { Info };
         run.check(
+            "refresh.rotated",
             "refresh token rotated",
             rotated || (constrained && !public),
             severity,
@@ -333,7 +369,7 @@ pub(crate) async fn handle_token_response(run: &mut Run<'_>, resp: Resp, grant: 
                 validate_access_token(run, at).await?;
             }
         } else if validate_at == Some(true) {
-            run.check("access token is a JWT", false, Error, "opaque token", Some("RFC 9068 §2"));
+            run.check("access_token.jwt", "access token is a JWT", false, Error, "opaque token", Some("RFC 9068 §2"));
         }
     }
     if let Some(idt) = body["id_token"].as_str() {
@@ -361,13 +397,20 @@ fn check_binding(run: &mut Run, claims: &Value) {
     let cnf = &claims["cnf"];
     if dpop_enabled(run) && !cnf.is_null() {
         let ok = cnf["jkt"].as_str() == run.session.dpop_jkt.as_deref();
-        run.check("cnf.jkt matches the DPoP key", ok, Error, format!("cnf {cnf}"), Some("RFC 9449 §6.1"));
+        run.check("token.cnf.jkt", "cnf.jkt matches the DPoP key", ok, Error, format!("cnf {cnf}"), Some("RFC 9449 §6.1"));
     }
     if let Some(tp) = run.session.cert_thumbprint.clone() {
         if let Some(x5t) = cnf["x5t#S256"].as_str() {
-            run.check("cnf.x5t#S256 matches the client certificate", x5t == tp, Error, "", Some("RFC 8705 §3.1"));
+            run.check("token.cnf.x5t", "cnf.x5t#S256 matches the client certificate", x5t == tp, Error, "", Some("RFC 8705 §3.1"));
         } else if run.meta("tls_client_certificate_bound_access_tokens") == Some(&Value::Bool(true)) {
-            run.check("access token is certificate-bound", false, Warning, "no cnf.x5t#S256 claim", Some("RFC 8705 §3"));
+            run.check(
+                "token.cnf.x5t.present",
+                "access token is certificate-bound",
+                false,
+                Warning,
+                "no cnf.x5t#S256 claim",
+                Some("RFC 8705 §3"),
+            );
         }
     }
 }
@@ -382,6 +425,11 @@ pub(crate) fn decrypt_if_needed(run: &Run, token: &str) -> Result<String> {
     Ok(String::from_utf8(plain)?)
 }
 
+/// `"ID token"` -> `"id_token"`: the id form of a human-readable token kind.
+fn check_id_part(what: &str) -> String {
+    what.to_ascii_lowercase().replace(' ', "_")
+}
+
 /// Verifies a JWT signed by the authorization server and records the signature check.
 pub(crate) async fn verify_server_jwt(run: &mut Run<'_>, token: &str, what: &str) -> Result<(Value, Value)> {
     ensure_jwks(run).await?;
@@ -389,11 +437,25 @@ pub(crate) async fn verify_server_jwt(run: &mut Run<'_>, token: &str, what: &str
     let secret = run.client_secret();
     match jose::verify(&jws, run.session.jwks.as_ref(), secret.as_deref()) {
         Ok(hp) => {
-            run.check(format!("{what} signature verifies"), true, Error, hp.0["alg"].as_str().unwrap_or(""), None);
+            run.check(
+                format!("{}.signature", check_id_part(what)),
+                format!("{what} signature verifies"),
+                true,
+                Error,
+                hp.0["alg"].as_str().unwrap_or(""),
+                None,
+            );
             Ok(hp)
         }
         Err(e) => {
-            run.check(format!("{what} signature verifies"), false, Error, format!("{e:#}"), None);
+            run.check(
+                format!("{}.signature", check_id_part(what)),
+                format!("{what} signature verifies"),
+                false,
+                Error,
+                format!("{e:#}"),
+                None,
+            );
             jose::decode(&jws)
         }
     }
@@ -411,42 +473,75 @@ pub(crate) async fn validate_id_token(
     let (header, c) = verify_server_jwt(run, token, "ID token").await?;
     let alg = header["alg"].as_str().unwrap_or("");
     let issuer = run.issuer().unwrap_or_default();
-    run.check("ID token iss matches the issuer", c["iss"].as_str() == Some(&issuer), Error, format!("iss {}", c["iss"]), spec);
+    run.check(
+        "id_token.iss",
+        "ID token iss matches the issuer",
+        c["iss"].as_str() == Some(&issuer),
+        Error,
+        format!("iss {}", c["iss"]),
+        spec,
+    );
     let client_id = run.client_id().unwrap_or_default();
     let aud_ok = match &c["aud"] {
         Value::String(a) => *a == client_id,
         Value::Array(a) => a.iter().any(|x| x.as_str() == Some(&client_id)),
         _ => false,
     };
-    run.check("ID token aud contains the client_id", aud_ok, Error, format!("aud {}", c["aud"]), spec);
+    run.check("id_token.aud", "ID token aud contains the client_id", aud_ok, Error, format!("aud {}", c["aud"]), spec);
     if c["aud"].as_array().is_some_and(|a| a.len() > 1) {
-        run.check("ID token azp is the client_id", c["azp"].as_str() == Some(&client_id), Warning, "", spec);
+        run.check("id_token.azp", "ID token azp is the client_id", c["azp"].as_str() == Some(&client_id), Warning, "", spec);
     }
     let now = crate::now() as i64;
-    run.check("ID token not expired", c["exp"].as_i64().is_some_and(|e| e + 60 > now), Error, format!("exp {}", c["exp"]), spec);
-    run.check("ID token iat present", c["iat"].is_number(), Error, "", spec);
-    run.check("ID token sub present", c["sub"].is_string(), Error, "", spec);
+    run.check(
+        "id_token.exp",
+        "ID token not expired",
+        c["exp"].as_i64().is_some_and(|e| e + 60 > now),
+        Error,
+        format!("exp {}", c["exp"]),
+        spec,
+    );
+    run.check("id_token.iat.present", "ID token iat present", c["iat"].is_number(), Error, "", spec);
+    run.check("id_token.sub.present", "ID token sub present", c["sub"].is_string(), Error, "", spec);
     if let Some(n) = run.session.nonce.clone()
         && (front_channel || !c["nonce"].is_null())
     {
-        run.check("ID token nonce matches", c["nonce"].as_str() == Some(&n), Error, "", spec);
+        run.check("id_token.nonce", "ID token nonce matches", c["nonce"].as_str() == Some(&n), Error, "", spec);
     }
     if let Some(at) = access_token {
         match c["at_hash"].as_str() {
-            Some(h) => run.check("at_hash matches", jose::half_hash(alg, at).as_deref() == Some(h), Error, "", spec),
-            None if front_channel => {
-                run.check("at_hash present", false, Error, "required with an access token from the authorization endpoint", spec)
-            }
+            Some(h) => run.check("id_token.at_hash", "at_hash matches", jose::half_hash(alg, at).as_deref() == Some(h), Error, "", spec),
+            None if front_channel => run.check(
+                "id_token.at_hash.present",
+                "at_hash present",
+                false,
+                Error,
+                "required with an access token from the authorization endpoint",
+                spec,
+            ),
             None => {}
         }
     }
     if let Some(code) = code
         && let Some(h) = c["c_hash"].as_str()
     {
-        run.check("c_hash matches", jose::half_hash(alg, code).as_deref() == Some(h), Error, "", Some("OpenID Connect Core §3.3.2.11"));
+        run.check(
+            "id_token.c_hash",
+            "c_hash matches",
+            jose::half_hash(alg, code).as_deref() == Some(h),
+            Error,
+            "",
+            Some("OpenID Connect Core §3.3.2.11"),
+        );
     }
     if run.session.max_age.is_some() {
-        run.check("auth_time present (max_age was requested)", c["auth_time"].is_number(), Error, "", Some("OpenID Connect Core §3.1.2.1"));
+        run.check(
+            "id_token.auth_time.present",
+            "auth_time present (max_age was requested)",
+            c["auth_time"].is_number(),
+            Error,
+            "",
+            Some("OpenID Connect Core §3.1.2.1"),
+        );
     }
     Ok(c)
 }
@@ -457,6 +552,7 @@ pub(crate) async fn validate_access_token(run: &mut Run<'_>, token: &str) -> Res
     let (header, c) = verify_server_jwt(run, token, "access token").await?;
     let typ = header["typ"].as_str().unwrap_or("");
     run.check(
+        "access_token.typ",
         "typ is at+jwt",
         typ.eq_ignore_ascii_case("at+jwt") || typ.eq_ignore_ascii_case("application/at+jwt"),
         Error,
@@ -464,16 +560,16 @@ pub(crate) async fn validate_access_token(run: &mut Run<'_>, token: &str) -> Res
         spec,
     );
     let issuer = run.issuer().unwrap_or_default();
-    run.check("iss matches the issuer", c["iss"].as_str() == Some(&issuer), Error, format!("iss {}", c["iss"]), spec);
+    run.check("access_token.iss", "iss matches the issuer", c["iss"].as_str() == Some(&issuer), Error, format!("iss {}", c["iss"]), spec);
     for claim in ["exp", "aud", "sub", "client_id", "iat", "jti"] {
-        run.check(format!("{claim} present"), !c[claim].is_null(), Error, "", spec);
+        run.check(format!("access_token.{claim}.present"), format!("{claim} present"), !c[claim].is_null(), Error, "", spec);
     }
     if let Ok(id) = run.client_id()
         && c["client_id"].is_string()
     {
-        run.check("client_id matches", c["client_id"].as_str() == Some(&id), Error, "", spec);
+        run.check("access_token.client_id", "client_id matches", c["client_id"].as_str() == Some(&id), Error, "", spec);
     }
-    run.check("not expired", c["exp"].as_i64().is_some_and(|e| e + 60 > crate::now() as i64), Error, "", spec);
+    run.check("access_token.exp", "not expired", c["exp"].as_i64().is_some_and(|e| e + 60 > crate::now() as i64), Error, "", spec);
     Ok(c)
 }
 

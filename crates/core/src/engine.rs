@@ -175,8 +175,25 @@ impl Run<'_> {
         Value::Object(m)
     }
 
-    pub fn check(&mut self, name: impl Into<String>, passed: bool, severity: Severity, detail: impl Into<String>, spec: Option<&str>) {
-        self.checks.push(Check { name: name.into(), passed, severity, detail: detail.into(), spec: spec.map(str::to_string) });
+    /// Records a check. `id` is stable across releases (see "Check ids" in `docs/reference.md`);
+    /// `name` is for people and may be reworded.
+    pub fn check(
+        &mut self,
+        id: impl Into<String>,
+        name: impl Into<String>,
+        passed: bool,
+        severity: Severity,
+        detail: impl Into<String>,
+        spec: Option<&str>,
+    ) {
+        self.checks.push(Check {
+            id: id.into(),
+            name: name.into(),
+            passed,
+            severity,
+            detail: detail.into(),
+            spec: spec.map(str::to_string),
+        });
     }
 
     pub fn log(&mut self, message: impl Into<String>) {
