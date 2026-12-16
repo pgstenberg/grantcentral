@@ -224,6 +224,24 @@ The web UI shows status and diffs, commit, pull
 SSH keys and credential helpers work as they do in your terminal. Branching
 and conflict resolution are left to your usual git tools.
 
+## Using grantcentral-core as a library
+
+`grantcentral_core::run_flow(&project, "flows/x.toml", &opts, &io)` runs a flow from a project directory. To run a flow you built or generated in code, without writing files, use `run_flow_with`:
+
+```rust
+let input = FlowInput {
+    file: "generated/pkce.toml",          // label in the report
+    flow: &flow,                          // grantcentral_core::model::Flow
+    environment: Some("lab"),             // label in the report
+    env: &env,                            // grantcentral_core::model::EnvironmentFile
+    secrets: BTreeMap::from([("client_secret".into(), value)]), // override env [secrets] of the same name
+    root: &dir,                           // base for relative paths (ca_cert, keys, screenshots)
+};
+let report = run_flow_with(input, &opts, &io).await;
+```
+
+For the same flow and environment, both produce the same report. Secret values passed in are redacted like any other secret, and avoid setting process-wide env variables from a multi-threaded caller.
+
 ## Check ids
 
 Every check in a report has a stable `id` next to its `name`. Names are written for people and may be reworded in any release; ids change only in a breaking release, so use ids to track a check across runs and upgrades (JSON reports, JUnit failure text, library callers). `{k}`, `{ep}` and `{claim}` stand for the field, endpoint or claim the check is about; `<what>.signature` is the signature check of a server-signed JWT (`id_token`, `access_token`, `introspection_response`, ...).

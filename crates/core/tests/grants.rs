@@ -252,3 +252,83 @@ assert = ["status == 200"]
     let ath = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256, b"dpop-at"));
     assert_eq!(c["ath"], Value::String(ath));
 }
+
+/// A run without project files gives the same report as a run of the same flow and environment
+/// from disk, and secret values passed in are used and redacted.
+#[tokio::test]
+async fn run_flow_with_matches_run_flow() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST")).and(path("/token")).respond_with(token_response()).mount(&server).await;
+    let flow_src = r#"
+name = "client credentials"
+[[steps]]
+type = "token"
+grant_type = "client_credentials"
+assert = ["body.access_token == 'at-1'"]
+"#;
+    let env_src = format!(
+        r#"
+[vars]
+issuer = "{ISSUER}"
+[secrets]
+cs = {{ env = "GC_IT_NEVER_SET_CS" }}
+[client]
+issuer = "{{{{ issuer }}}}"
+client_id = "c1"
+client_secret = "{{{{ secrets.cs }}}}"
+auth_method = "client_secret_post"
+endpoints = {{ token_endpoint = "{}/token" }}
+"#,
+        server.uri()
+    );
+
+    // From disk, with the secret coming from an env variable.
+    let dir = std::env::temp_dir().join(format!("gc-it-{}", grantcentral_core::random_b64(6)));
+    std::fs::create_dir_all(dir.join("flows")).unwrap();
+    std::fs::create_dir_all(dir.join("environments")).unwrap();
+    std::fs::write(dir.join("flows/f.toml"), flow_src).unwrap();
+    std::fs::write(dir.join("environments/it.toml"), &env_src).unwrap();
+    let project = Project::open(&dir).unwrap();
+    let opts = RunOptions { environment: Some("it".into()), ..Default::default() };
+    // SAFETY: only this test reads this variable.
+    unsafe { std::env::set_var("GC_IT_NEVER_SET_CS", "s3cr3t-value") };
+    let mut h =
+        grantcentral_core::start_run(project, "flows/f.toml".into(), RunOptions { environment: Some("it".into()), ..Default::default() });
+    while h.events.recv().await.is_some() {}
+    let from_disk = h.task.await.unwrap();
+    unsafe { std::env::remove_var("GC_IT_NEVER_SET_CS") };
+
+    // From memory, with the secret passed in (the env variable is gone now).
+    let flow: grantcentral_core::model::Flow = grantcentral_core::project::parse("f", flow_src).unwrap();
+    let env: grantcentral_core::model::EnvironmentFile = grantcentral_core::project::parse("it", &env_src).unwrap();
+    let (etx, _erx) = tokio::sync::mpsc::unbounded_channel();
+    let (_itx, irx) = tokio::sync::mpsc::unbounded_channel();
+    let io = grantcentral_core::Io { events: etx, input: tokio::sync::Mutex::new(irx) };
+    let input = grantcentral_core::FlowInput {
+        file: "flows/f.toml",
+        flow: &flow,
+        environment: Some("it"),
+        env: &env,
+        secrets: BTreeMap::from([("cs".to_string(), "s3cr3t-value".to_string())]),
+        root: &dir,
+    };
+    let from_memory = grantcentral_core::run_flow_with(input, &opts, &io).await;
+
+    assert_passed(&from_disk);
+    assert_passed(&from_memory);
+    let normalize = |r: &RunReport| {
+        let mut v = serde_json::to_value(r.redacted()).unwrap();
+        for k in ["started_at", "duration_ms"] {
+            v[k] = Value::Null;
+        }
+        for s in v["steps"].as_array_mut().unwrap() {
+            s["duration_ms"] = Value::Null;
+        }
+        v
+    };
+    assert_eq!(normalize(&from_disk), normalize(&from_memory));
+    let sent = server.received_requests().await.unwrap();
+    assert_eq!(sent.len(), 2);
+    assert!(sent.iter().all(|r| form(r)["client_secret"] == "s3cr3t-value"));
+    assert!(!serde_json::to_string(&from_memory.redacted()).unwrap().contains("s3cr3t-value"));
+}
