@@ -11,10 +11,6 @@ readme = "../../README.md"
 name = "grantcentral"
 path = "src/main.rs"
 
-[features]
-# `grantcentral suggest`: off in the default build, so the default binary has no model client.
-suggest = ["grantcentral-core/suggest"]
-
 [dependencies]
 grantcentral-core.workspace = true
 anyhow.workspace = true

@@ -6,7 +6,7 @@ Status: in-progress (branch `feat/aiprobe-support`)
 |---|---|
 | 1. Stable check ids | done: `Check.id`, `docs/reference.md` "Check ids", source-scanning test |
 | 2. Run a flow from memory | done: `run_flow_with(FlowInput, ..)`; equivalence test with `run_flow` |
-| 3. Flow import, library, suggestions | see `.scratch/flow-library-and-suggestions/spec.md` |
+| 3. Flow import, library, suggestions | dropped (2026-12-16), see `.scratch/flow-library-and-suggestions/spec.md` for the reason |
 | 4. Azure Pipelines task | not started: `.scratch/ci-tasks/` (needs release and pipeline access to test) |
 | Added: browser session in flows | done: flow cookie jar, `request.cookies`, `browse` step, `token.headers` (AIProbe ticket 38: custom login flows) |
 
@@ -20,7 +20,7 @@ Library users and CI users of GrantCentral need to compare results across runs a
 
 1. **Stable check identifiers.** Each built-in check gets a short, stable `id` (for example `pkce.required`, `iss.matches`) in addition to its `name`. Reports include it. Names stay free to change; ids change only with a breaking release.
 2. **Run a flow from memory.** A library entry point that takes a parsed `Flow` and an environment (and secrets) directly, so callers can run generated flows without writing a project directory. `run_flow` keeps its current signature.
-3. **Flow import, flow library and suggested variations**, specified separately in `.scratch/flow-library-and-suggestions/spec.md`.
+3. ~~**Flow import, flow library and suggested variations**~~ Dropped (2026-12-16): AIProbe reports already hold a ready project; see `.scratch/flow-library-and-suggestions/spec.md`.
 4. **Azure Pipelines task.** The CI task already specified in `.scratch/ci-tasks/spec.md`, prioritised because our pipelines run on Azure DevOps.
 
 ## User Stories

@@ -6,9 +6,9 @@ Why (decided with the user, 2026-12-16): every AIProbe report already contains a
 
 **Blocked by:** None
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] Revert or remove the three features: code, CLI flags and subcommands, the optional Cargo feature, config keys, tests and docs (`docs/reference.md` "Importing flows from a report", "Flow libraries", "Suggested variations").
-- [ ] Keep `draft = true` handling only if something else uses it; otherwise remove it too.
-- [ ] Update `.scratch/flow-library-and-suggestions/spec.md` (status: dropped, with the reason above) and `.scratch/aiprobe-support/spec.md`.
-- [ ] `cargo fmt`, clippy with `-D warnings`, the tests and the e2e tests pass; the CHANGELOG is left to release-plz.
+- [x] Revert or remove the three features: code, CLI flags and subcommands, the optional Cargo feature, config keys, tests and docs (`docs/reference.md` "Importing flows from a report", "Flow libraries", "Suggested variations").
+- [x] Keep `draft = true` handling only if something else uses it; otherwise remove it too.
+- [x] Update `.scratch/flow-library-and-suggestions/spec.md` (status: dropped, with the reason above) and `.scratch/aiprobe-support/spec.md`.
+- [x] `cargo fmt`, clippy with `-D warnings`, the tests and the e2e tests pass; the CHANGELOG is left to release-plz.

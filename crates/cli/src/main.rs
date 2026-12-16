@@ -38,9 +38,6 @@ enum Command {
     /// Run flows. With no FLOWS, runs every flow in the project.
     Run {
         flows: Vec<PathBuf>,
-        /// Also run flows marked draft = true (unreviewed suggestions) when selecting by directory or tag.
-        #[arg(long)]
-        include_drafts: bool,
         #[arg(short, long, env = "GRANTCENTRAL_ENV")]
         env: Option<String>,
         /// Set a variable: --var key=value (value parsed as JSON when possible).
@@ -76,16 +73,6 @@ enum Command {
     },
     /// Parse every project file and report errors.
     Validate,
-    /// Copy the flows a JSON report (`run --json`) carries into flows/imported/<name>/.
-    Import {
-        report: PathBuf,
-        /// Directory name under flows/imported/ (default: the report's file name).
-        #[arg(long)]
-        name: Option<String>,
-        /// Overwrite flows that were imported before.
-        #[arg(long)]
-        force: bool,
-    },
     /// Create a project with example environments and flows.
     Init { dir: Option<PathBuf> },
     /// Print the JSON schemas for flow, environment and project files, or write them for editors.
@@ -108,19 +95,6 @@ enum Command {
     /// Manage secrets in the OS keychain.
     #[command(subcommand)]
     Secret(SecretCommand),
-    /// Ask the model in [suggest] for negative variations of a flow; saved as drafts, never run.
-    #[cfg(feature = "suggest")]
-    Suggest {
-        flow: PathBuf,
-        /// A JSON report (`run --json`) whose redacted summary for this flow is sent along.
-        #[arg(long)]
-        report: Option<PathBuf>,
-        #[arg(long, default_value_t = 3)]
-        count: usize,
-    },
-    /// Flow libraries: ready-made flows from directories listed in grantcentral.toml.
-    #[command(subcommand)]
-    Library(LibraryCommand),
     /// Serve the web UI (on 127.0.0.1 unless --bind says otherwise).
     Serve {
         /// Address to listen on; 0.0.0.0 exposes the UI to the network over plain HTTP.
@@ -149,25 +123,6 @@ enum JwkCommand {
 }
 
 #[derive(Subcommand)]
-enum LibraryCommand {
-    /// List the flows of the project's libraries (or of --path).
-    List {
-        #[arg(long)]
-        path: Option<PathBuf>,
-    },
-    /// Copy a library flow into flows/library/<library>/<id>.toml.
-    Add {
-        id: String,
-        #[arg(long)]
-        path: Option<PathBuf>,
-        #[arg(long)]
-        force: bool,
-    },
-    /// Check a library directory: library.toml and every flow (with [meta] and a unique id).
-    Check { path: PathBuf },
-}
-
-#[derive(Subcommand)]
 enum SecretCommand {
     /// Store a secret in the OS keychain, for `{ keyring = "ACCOUNT" }` references.
     Set { account: String },
@@ -191,7 +146,7 @@ fn open_project(dir: &Option<PathBuf>) -> Result<Project> {
 
 async fn dispatch(cli: Cli) -> Result<ExitCode> {
     match cli.command {
-        Command::Run { flows, include_drafts, env, vars, tag, skip_tag, login, chrome, headful, no_sandbox, junit, json, verbose } => {
+        Command::Run { flows, env, vars, tag, skip_tag, login, chrome, headful, no_sandbox, junit, json, verbose } => {
             let project = open_project(&cli.project)?;
             let opts = RunOptions {
                 environment: env,
@@ -204,28 +159,7 @@ async fn dispatch(cli: Cli) -> Result<ExitCode> {
                 }),
                 chrome: ChromeOptions { path: chrome, headful, no_sandbox },
             };
-            run(&project, &flows, (&tag, &skip_tag), include_drafts, &opts, junit, json, verbose).await
-        }
-        Command::Import { report, name, force } => {
-            let project = open_project(&cli.project)?;
-            let text = std::fs::read_to_string(&report).with_context(|| format!("reading {}", report.display()))?;
-            let reports = grantcentral_core::import::read_reports(&text)?;
-            let stem = report.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "report".into());
-            let origin = report.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
-            let s = grantcentral_core::import::import(&project.root, &reports, name.as_deref().unwrap_or(&stem), &origin, force)?;
-            for f in &s.written {
-                println!("imported {f}");
-            }
-            for (f, why) in &s.skipped {
-                eprintln!("skipped {f}: {why}");
-            }
-            if !s.secrets.is_empty() {
-                println!("literal or masked secrets became references; set them in an environment's [secrets]:");
-                for r in &s.secrets {
-                    println!("  {r}");
-                }
-            }
-            Ok(if s.written.is_empty() && !s.skipped.is_empty() { ExitCode::from(1) } else { ExitCode::SUCCESS })
+            run(&project, &flows, (&tag, &skip_tag), &opts, junit, json, verbose).await
         }
         Command::Validate => {
             let project = open_project(&cli.project)?;
@@ -284,36 +218,6 @@ async fn dispatch(cli: Cli) -> Result<ExitCode> {
             print_public(&jose::load_key(&file)?)?;
             Ok(ExitCode::SUCCESS)
         }
-        Command::Library(cmd) => library(&cli.project, cmd),
-        #[cfg(feature = "suggest")]
-        Command::Suggest { flow, report, count } => {
-            use grantcentral_core::suggest;
-            let project = open_project(&cli.project)?;
-            let cfg = project.config.suggest.clone().ok_or_else(|| anyhow::anyhow!("grantcentral.toml has no [suggest] table"))?;
-            suggest::check_config(&cfg)?;
-            if cfg.allow_remote {
-                eprintln!("note: sending the flow (literal secrets masked) and a redacted report summary to {}", cfg.endpoint);
-            }
-            let abs = std::fs::canonicalize(&flow).or_else(|_| std::fs::canonicalize(project.root.join(&flow)))?;
-            let rel = abs.strip_prefix(std::fs::canonicalize(&project.root)?).context("the flow is outside the project")?;
-            let rel = rel.to_string_lossy().replace('\\', "/");
-            let source = project.read(&rel)?;
-            let last = match &report {
-                Some(p) => grantcentral_core::import::read_reports(&std::fs::read_to_string(p)?)?.into_iter().rev().find(|r| r.file == rel),
-                None => None,
-            };
-            let user = suggest::prompt(&rel, &source, last.as_ref(), count)?;
-            let answer = suggest::ask(&cfg, &user).await?;
-            let d = suggest::write_drafts(&project.root, &rel, &answer)?;
-            for f in &d.written {
-                println!("draft {f}");
-            }
-            for why in &d.skipped {
-                eprintln!("skipped {why}");
-            }
-            println!("Review the drafts, then remove `draft = true`. `grantcentral run` skips drafts until then.");
-            Ok(ExitCode::SUCCESS)
-        }
         Command::Secret(SecretCommand::Set { account }) => {
             let value = if std::io::stdin().is_terminal() {
                 rpassword::prompt_password(format!("Secret for {account}: "))?
@@ -363,11 +267,8 @@ fn parse_vars(vars: &[String]) -> Result<std::collections::BTreeMap<String, Valu
 }
 
 /// Maps command-line flow paths (relative to the cwd or the project) to project-relative paths.
-fn select_flows(project: &Project, args: &[PathBuf], (tags, skip): (&[String], &[String]), include_drafts: bool) -> Result<Vec<String>> {
-    // Drafts are unreviewed proposals: never part of "run everything" by accident. Unparseable
-    // flows stay in, so the run reports their errors.
-    let all: Vec<String> =
-        project.flows().into_iter().filter(|f| include_drafts || !project.load_flow(f).is_ok_and(|fl| fl.draft)).collect();
+fn select_flows(project: &Project, args: &[PathBuf], (tags, skip): (&[String], &[String])) -> Result<Vec<String>> {
+    let all = project.flows();
     let mut chosen = vec![];
     if args.is_empty() {
         chosen = all;
@@ -397,78 +298,16 @@ fn select_flows(project: &Project, args: &[PathBuf], (tags, skip): (&[String], &
     Ok(chosen)
 }
 
-/// The libraries to use: `--path`, or every one the project lists.
-fn libraries(project_dir: &Option<PathBuf>, path: Option<PathBuf>) -> Result<Vec<grantcentral_core::library::Library>> {
-    if let Some(p) = path {
-        return Ok(vec![grantcentral_core::library::load(&p)?]);
-    }
-    let project = open_project(project_dir)?;
-    if project.config.libraries.is_empty() {
-        anyhow::bail!("grantcentral.toml lists no libraries; add [[libraries]] path = \"...\" or pass --path");
-    }
-    project.config.libraries.iter().map(|l| grantcentral_core::library::load(&project.root.join(&l.path))).collect()
-}
-
-fn library(project_dir: &Option<PathBuf>, cmd: LibraryCommand) -> Result<ExitCode> {
-    match cmd {
-        LibraryCommand::List { path } => {
-            for lib in libraries(project_dir, path)? {
-                println!("{} {}", lib.file.name, lib.file.version.as_deref().unwrap_or(""));
-                for e in &lib.entries {
-                    let spec = if e.spec.is_empty() { String::new() } else { format!("  ({})", e.spec.join(", ")) };
-                    println!("  {:<32} {}{spec}", e.id, e.title);
-                    if let Some(r) = &e.refuses {
-                        println!("  {:<32} refuses: {r}", "");
-                    }
-                }
-                for (f, why) in &lib.problems {
-                    eprintln!("  skipped {f}: {why}");
-                }
-            }
-            Ok(ExitCode::SUCCESS)
-        }
-        LibraryCommand::Add { id, path, force } => {
-            let project = open_project(project_dir)?;
-            let libs = libraries(project_dir, path)?;
-            let (lib_name, flow_id) = id.split_once('/').map_or((None, id.as_str()), |(l, f)| (Some(l), f));
-            let found: Vec<_> = libs
-                .iter()
-                .filter(|l| lib_name.is_none_or(|n| l.file.name.eq_ignore_ascii_case(n)))
-                .filter(|l| l.entries.iter().any(|e| e.id == flow_id))
-                .collect();
-            match found.as_slice() {
-                [lib] => {
-                    let rel = grantcentral_core::library::add(&project.root, lib, flow_id, force)?;
-                    println!("added {rel}");
-                    Ok(ExitCode::SUCCESS)
-                }
-                [] => anyhow::bail!("no library flow with id {id}"),
-                _ => anyhow::bail!("{flow_id} is in several libraries; use <library>/{flow_id}"),
-            }
-        }
-        LibraryCommand::Check { path } => {
-            let lib = grantcentral_core::library::load(&path)?;
-            for (f, why) in &lib.problems {
-                eprintln!("{f}: {why}");
-            }
-            println!("{}: {} flow(s), {} problem(s)", lib.file.name, lib.entries.len(), lib.problems.len());
-            Ok(if lib.problems.is_empty() { ExitCode::SUCCESS } else { ExitCode::from(1) })
-        }
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
 async fn run(
     project: &Project,
     flows: &[PathBuf],
     tags: (&[String], &[String]),
-    include_drafts: bool,
     opts: &RunOptions,
     junit: Option<PathBuf>,
     json: Option<PathBuf>,
     verbose: bool,
 ) -> Result<ExitCode> {
-    let flows = select_flows(project, flows, tags, include_drafts)?;
+    let flows = select_flows(project, flows, tags)?;
     let mut reports = vec![];
     for flow in flows {
         let mut h = grantcentral_core::start_run(project.clone(), flow, opts.clone());

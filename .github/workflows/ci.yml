@@ -13,9 +13,6 @@ jobs:
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo test --workspace
-      # The optional `suggest` feature (off in the default build).
-      - run: cargo clippy -p grantcentral --all-targets --features suggest -- -D warnings
-      - run: cargo test -p grantcentral-core --features suggest --lib suggest
 
   e2e:
     runs-on: ubuntu-latest

@@ -1,13 +1,15 @@
 # Spec: flow import, flow library and suggested variations
 
-Status: in-progress (branch `feat/aiprobe-support`)
+Status: dropped (2026-12-16). The CLI half was built on `feat/aiprobe-support` and removed again before merge.
+
+Reason: every AIProbe report already contains a ready GrantCentral project, and `aiprobe suite export` makes one aimed at a real server, so import has no AIProbe use left. AIProbe's catalog is now private and grows with every run (AIProbe ADR 0012), so nothing publishes a flow library from it. New attacks come from AIProbe's learning and from the user's Claude Code through `aiprobe mcp` (AIProbe ADR 0013), so `suggest` would be one more path that sends flows to a model. Reports no longer carry their flows, and draft flows are gone with `suggest`.
 
 | Item | State |
 |---|---|
-| Import from a report | done for the CLI: reports carry `source`; `grantcentral import`. UI "Import" action: not started |
-| Flow library | done for local directories: `[[libraries]]`, `library list\|add\|check`, `[meta]`. Git URLs: not started (needs `git clone`, outside the current git scope; decision needed). UI "Templates" panel: not started |
-| Suggested variations | done for the CLI behind the `suggest` feature: `[suggest]`, drafts, `--include-drafts`. Editor button: not started |
-| Binary size check in CI | not started |
+| Import from a report | dropped |
+| Flow library | dropped |
+| Suggested variations | dropped |
+| Binary size check in CI | dropped with the rest |
 
 Three additive features for GrantCentral. They connect GrantCentral to GrantCentral AIProbe (see AIProbe ADR 0006), but each stands on its own for any GrantCentral user. None changes GrantCentral's scope: it stays a client, the UI stays local and served by the binary, and nothing runs a flow without the user starting it.
 
