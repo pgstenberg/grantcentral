@@ -265,17 +265,19 @@ impl Run<'_> {
 pub async fn run_flow(project: &Project, flow_rel: &str, opts: &RunOptions, io: &Io) -> RunReport {
     let started = Instant::now();
     let environment = opts.environment.clone().or_else(|| project.default_environment());
-    let loaded = project.load_flow(flow_rel).and_then(|flow| {
+    let loaded = project.read(flow_rel).and_then(|text| {
+        let flow: Flow = crate::project::parse(flow_rel, &text)?;
         let env = match environment.as_deref() {
             Some(name) => project.load_environment(name).with_context(|| format!("loading environment {name}"))?,
             None => Default::default(),
         };
-        Ok((flow, env))
+        Ok((text, flow, env))
     });
     match loaded {
-        Ok((flow, env)) => {
+        Ok((text, flow, env)) => {
             let input = FlowInput {
                 file: flow_rel,
+                source: Some(&text),
                 flow: &flow,
                 environment: environment.as_deref(),
                 env: &env,
@@ -298,6 +300,8 @@ pub async fn run_flow(project: &Project, flow_rel: &str, opts: &RunOptions, io: 
 pub struct FlowInput<'a> {
     /// Shown as the report's `file` (and its `flow` when the flow has no name).
     pub file: &'a str,
+    /// The flow's TOML text, carried in the report when given.
+    pub source: Option<&'a str>,
     pub flow: &'a Flow,
     /// The environment's name, for the report only.
     pub environment: Option<&'a str>,
@@ -314,6 +318,7 @@ pub struct FlowInput<'a> {
 pub async fn run_flow_with(input: FlowInput<'_>, opts: &RunOptions, io: &Io) -> RunReport {
     let started = Instant::now();
     let mut report = empty_report(input.file, input.environment.map(str::to_string));
+    report.source = input.source.map(str::to_string);
     if let Err(e) = run_inner(&input, opts, io, &mut report).await {
         report.error = Some(format!("{e:#}"));
         report.passed = false;
@@ -333,6 +338,7 @@ fn empty_report(file: &str, environment: Option<String>) -> RunReport {
         passed: false,
         error: None,
         steps: vec![],
+        source: None,
         redactions: vec![],
     }
 }

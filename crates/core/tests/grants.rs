@@ -306,6 +306,7 @@ endpoints = {{ token_endpoint = "{}/token" }}
     let io = grantcentral_core::Io { events: etx, input: tokio::sync::Mutex::new(irx) };
     let input = grantcentral_core::FlowInput {
         file: "flows/f.toml",
+        source: Some(flow_src),
         flow: &flow,
         environment: Some("it"),
         env: &env,

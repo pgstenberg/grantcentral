@@ -73,6 +73,16 @@ enum Command {
     },
     /// Parse every project file and report errors.
     Validate,
+    /// Copy the flows a JSON report (`run --json`) carries into flows/imported/<name>/.
+    Import {
+        report: PathBuf,
+        /// Directory name under flows/imported/ (default: the report's file name).
+        #[arg(long)]
+        name: Option<String>,
+        /// Overwrite flows that were imported before.
+        #[arg(long)]
+        force: bool,
+    },
     /// Create a project with example environments and flows.
     Init { dir: Option<PathBuf> },
     /// Print the JSON schemas for flow, environment and project files, or write them for editors.
@@ -160,6 +170,27 @@ async fn dispatch(cli: Cli) -> Result<ExitCode> {
                 chrome: ChromeOptions { path: chrome, headful, no_sandbox },
             };
             run(&project, &flows, (&tag, &skip_tag), &opts, junit, json, verbose).await
+        }
+        Command::Import { report, name, force } => {
+            let project = open_project(&cli.project)?;
+            let text = std::fs::read_to_string(&report).with_context(|| format!("reading {}", report.display()))?;
+            let reports = grantcentral_core::import::read_reports(&text)?;
+            let stem = report.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "report".into());
+            let origin = report.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+            let s = grantcentral_core::import::import(&project.root, &reports, name.as_deref().unwrap_or(&stem), &origin, force)?;
+            for f in &s.written {
+                println!("imported {f}");
+            }
+            for (f, why) in &s.skipped {
+                eprintln!("skipped {f}: {why}");
+            }
+            if !s.secrets.is_empty() {
+                println!("literal or masked secrets became references; set them in an environment's [secrets]:");
+                for r in &s.secrets {
+                    println!("  {r}");
+                }
+            }
+            Ok(if s.written.is_empty() && !s.skipped.is_empty() { ExitCode::from(1) } else { ExitCode::SUCCESS })
         }
         Command::Validate => {
             let project = open_project(&cli.project)?;

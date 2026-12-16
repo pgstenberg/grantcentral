@@ -81,6 +81,10 @@ pub struct RunReport {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
     pub steps: Vec<StepReport>,
+    /// The flow file as it was run, so a report can carry its flows (`grantcentral import`).
+    /// Masked by `redacted()` like everything else.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
     /// Secret values to mask when the report leaves the machine.
     #[serde(skip)]
     pub redactions: Vec<String>,
@@ -178,6 +182,7 @@ mod tests {
                 logs: vec![],
                 result: serde_json::json!({}),
             }],
+            source: Some("[client]\nclient_secret = 'p&ss\"word'\n".into()),
             redactions: vec!["p&ss\"word".into()],
         };
         let out = serde_json::to_string(&r.redacted()).unwrap();

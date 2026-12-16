@@ -255,6 +255,15 @@ The web UI shows status and diffs, commit, pull
 SSH keys and credential helpers work as they do in your terminal. Branching
 and conflict resolution are left to your usual git tools.
 
+## Importing flows from a report
+
+A JSON report (`grantcentral run --json report.json`) carries each flow's source next to its result. `grantcentral import report.json` copies those flows into the current project under `flows/imported/<name>/` (default name: the report's file name), so flows a teammate, a CI job or a tool that generates flows ran can be opened, rerun and edited here.
+
+- Every flow is parsed with the normal schema first; one that does not parse is skipped and listed.
+- Literal credentials (`client_secret`, `password`, keys, tokens, and values a report masked as `***`) become `{{ secrets.<name> }}` references; the command lists them so you can add them to an environment.
+- Each imported flow gets the tag `imported` and a comment naming the report it came from.
+- Existing files are not overwritten without `--force`.
+
 ## Using grantcentral-core as a library
 
 `grantcentral_core::run_flow(&project, "flows/x.toml", &opts, &io)` runs a flow from a project directory. To run a flow you built or generated in code, without writing files, use `run_flow_with`:
