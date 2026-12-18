@@ -32,7 +32,7 @@ pub async fn register(run: &mut Run<'_>, s: &RegisterStep) -> Result<Output> {
     if let Some(ss) = &s.software_statement {
         meta.insert("software_statement".into(), ss.clone().into());
     }
-    let mut req = Req { method: "POST".into(), url: ep, headers: vec![], body: Body::Json(Value::Object(meta)) };
+    let mut req = Req { method: "POST".into(), url: ep, headers: vec![], body: Body::Json(Value::Object(meta)), cookies: false };
     if let Some(iat) = &s.initial_access_token {
         req.set_header("Authorization", format!("Bearer {iat}"));
     }
@@ -42,10 +42,11 @@ pub async fn register(run: &mut Run<'_>, s: &RegisterStep) -> Result<Output> {
         return Ok(Output { doc, error: oauth_error(&resp) });
     }
     let b = resp.json().unwrap_or(Value::Null);
-    run.check("responds 201 Created", resp.status == 201, Warning, format!("HTTP {}", resp.status), spec);
-    run.check("client_id present", b["client_id"].is_string(), Error, "", spec);
+    run.check("register.status", "responds 201 Created", resp.status == 201, Warning, format!("HTTP {}", resp.status), spec);
+    run.check("register.client_id.present", "client_id present", b["client_id"].is_string(), Error, "", spec);
     if b["client_secret"].is_string() {
         run.check(
+            "register.client_secret_expires_at.present",
             "client_secret_expires_at present",
             b["client_secret_expires_at"].is_number(),
             Error,
@@ -54,7 +55,14 @@ pub async fn register(run: &mut Run<'_>, s: &RegisterStep) -> Result<Output> {
         );
     }
     let managed = b["registration_access_token"].is_string() && b["registration_client_uri"].is_string();
-    run.check("client management supported", managed, Info, "registration_access_token and registration_client_uri", Some("RFC 7592 §3"));
+    run.check(
+        "register.management",
+        "client management supported",
+        managed,
+        Info,
+        "registration_access_token and registration_client_uri",
+        Some("RFC 7592 §3"),
+    );
     if s.use_client != Some(false) {
         run.session.client_id = b["client_id"].as_str().map(str::to_string);
         run.session.client_secret = b["client_secret"].as_str().map(str::to_string);
@@ -72,7 +80,7 @@ pub async fn manage_client(run: &mut Run<'_>, s: &ManageClientStep) -> Result<Ou
     let rat = run.session.registration_access_token.clone().ok_or_else(|| anyhow!("no registration_access_token"))?;
     let mut req = match s.action {
         ManageAction::Read => Req::get(&uri),
-        ManageAction::Delete => Req { method: "DELETE".into(), url: uri.clone(), headers: vec![], body: Body::None },
+        ManageAction::Delete => Req { method: "DELETE".into(), url: uri.clone(), headers: vec![], body: Body::None, cookies: false },
         ManageAction::Update => {
             let mut meta = s.metadata.as_object().cloned().unwrap_or_default();
             // RFC 7592 §2.2: the request carries the client_id (and the secret, if any).
@@ -80,7 +88,7 @@ pub async fn manage_client(run: &mut Run<'_>, s: &ManageClientStep) -> Result<Ou
             if let Some(sec) = run.session.client_secret.clone() {
                 meta.entry("client_secret").or_insert(sec.into());
             }
-            Req { method: "PUT".into(), url: uri.clone(), headers: vec![], body: Body::Json(Value::Object(meta)) }
+            Req { method: "PUT".into(), url: uri.clone(), headers: vec![], body: Body::Json(Value::Object(meta)), cookies: false }
         }
     };
     req.set_header("Authorization", format!("Bearer {rat}"));
@@ -92,7 +100,14 @@ pub async fn manage_client(run: &mut Run<'_>, s: &ManageClientStep) -> Result<Ou
     let b = resp.json().unwrap_or(Value::Null);
     match s.action {
         ManageAction::Read | ManageAction::Update => {
-            run.check("client_id matches", b["client_id"].as_str() == run.client_id().ok().as_deref(), Error, "", Some("RFC 7592 §3"));
+            run.check(
+                "manage.client_id.matches",
+                "client_id matches",
+                b["client_id"].as_str() == run.client_id().ok().as_deref(),
+                Error,
+                "",
+                Some("RFC 7592 §3"),
+            );
             if let Some(sec) = b["client_secret"].as_str() {
                 run.session.client_secret = Some(sec.into());
             }
@@ -101,7 +116,14 @@ pub async fn manage_client(run: &mut Run<'_>, s: &ManageClientStep) -> Result<Ou
             }
         }
         ManageAction::Delete => {
-            run.check("responds 204 No Content", resp.status == 204, Warning, format!("HTTP {}", resp.status), Some("RFC 7592 §2.3"));
+            run.check(
+                "manage.delete.status",
+                "responds 204 No Content",
+                resp.status == 204,
+                Warning,
+                format!("HTTP {}", resp.status),
+                Some("RFC 7592 §2.3"),
+            );
         }
     }
     Ok(Output::ok(doc))
@@ -128,6 +150,7 @@ pub async fn introspect(run: &mut Run<'_>, s: &IntrospectStep) -> Result<Output>
         let spec = Some("RFC 9701 §5");
         let ct = resp.header("content-type").unwrap_or("");
         run.check(
+            "introspect.jwt.content_type",
             "content type is application/token-introspection+jwt",
             ct.starts_with("application/token-introspection+jwt"),
             Error,
@@ -136,16 +159,17 @@ pub async fn introspect(run: &mut Run<'_>, s: &IntrospectStep) -> Result<Output>
         );
         let (h, c) = verify_server_jwt(run, resp.body.trim(), "introspection response").await?;
         run.check(
+            "introspect.jwt.typ",
             "typ is token-introspection+jwt",
             h["typ"].as_str().is_some_and(|t| t.ends_with("token-introspection+jwt")),
             Error,
             "",
             spec,
         );
-        run.check("iss matches the issuer", c["iss"].as_str() == run.issuer().ok().as_deref(), Error, "", spec);
+        run.check("introspect.jwt.iss", "iss matches the issuer", c["iss"].as_str() == run.issuer().ok().as_deref(), Error, "", spec);
         let id = run.client_id().unwrap_or_default();
         let aud_ok = c["aud"].as_str() == Some(&id) || c["aud"].as_array().is_some_and(|a| a.iter().any(|x| x.as_str() == Some(&id)));
-        run.check("aud is the client_id", aud_ok, Error, "", spec);
+        run.check("introspect.jwt.aud", "aud is the client_id", aud_ok, Error, "", spec);
         doc["jwt"] = json!({ "header": h, "claims": c.clone() });
         let inner = c["token_introspection"].clone();
         doc["body"] = inner.clone();
@@ -153,15 +177,22 @@ pub async fn introspect(run: &mut Run<'_>, s: &IntrospectStep) -> Result<Output>
     } else {
         resp.json().unwrap_or(Value::Null)
     };
-    run.check("active is a boolean", body["active"].is_boolean(), Error, "", Some("RFC 7662 §2.2"));
+    run.check("introspect.active", "active is a boolean", body["active"].is_boolean(), Error, "", Some("RFC 7662 §2.2"));
     if let (Some(tp), Some(x5t)) = (run.session.cert_thumbprint.clone(), body["cnf"]["x5t#S256"].as_str()) {
-        run.check("cnf.x5t#S256 matches the client certificate", x5t == tp, Error, "", Some("RFC 8705 §3.2"));
+        run.check("introspect.cnf.x5t", "cnf.x5t#S256 matches the client certificate", x5t == tp, Error, "", Some("RFC 8705 §3.2"));
     }
     if dpop_enabled(run)
         && body["active"] == Value::Bool(true)
         && let Some(jkt) = body["cnf"]["jkt"].as_str()
     {
-        run.check("cnf.jkt matches the DPoP key", Some(jkt) == run.session.dpop_jkt.as_deref(), Error, "", Some("RFC 9449 §6.2"));
+        run.check(
+            "introspect.cnf.jkt",
+            "cnf.jkt matches the DPoP key",
+            Some(jkt) == run.session.dpop_jkt.as_deref(),
+            Error,
+            "",
+            Some("RFC 9449 §6.2"),
+        );
     }
     Ok(Output::ok(doc))
 }
@@ -191,7 +222,7 @@ pub async fn revoke(run: &mut Run<'_>, s: &RevokeStep) -> Result<Output> {
     authenticate(run, &mut req, &ep)?;
     let resp = run.http.send(&req).await?;
     if resp.ok() {
-        run.check("responds 200 OK", resp.status == 200, Warning, format!("HTTP {}", resp.status), Some("RFC 7009 §2.2"));
+        run.check("revoke.status", "responds 200 OK", resp.status == 200, Warning, format!("HTTP {}", resp.status), Some("RFC 7009 §2.2"));
     }
     Ok(Output { doc: resp.doc(), error: oauth_error(&resp) })
 }
@@ -222,7 +253,14 @@ async fn send_with_token(run: &mut Run<'_>, mut req: Req, auth: ResourceAuth, to
             let mut u = url::Url::parse(&req.url)?;
             u.query_pairs_mut().append_pair("access_token", &token);
             req.url = u.to_string();
-            run.check("bearer token in query avoided", false, Warning, "", Some("RFC 6750 §2.3, RFC 9700 §4.3.2"));
+            run.check(
+                "resource.query_token.avoided",
+                "bearer token in query avoided",
+                false,
+                Warning,
+                "",
+                Some("RFC 6750 §2.3, RFC 9700 §4.3.2"),
+            );
         }
         ResourceAuth::Dpop => {
             req.set_header("Authorization", format!("DPoP {token}"));
@@ -251,7 +289,7 @@ async fn send_with_token(run: &mut Run<'_>, mut req: Req, auth: ResourceAuth, to
 pub async fn userinfo(run: &mut Run<'_>, s: &UserinfoStep) -> Result<Output> {
     let ep = run.endpoint("userinfo_endpoint")?;
     let method = s.method.clone().unwrap_or_else(|| "GET".into()).to_ascii_uppercase();
-    let req = Req { method, url: ep, headers: vec![], body: Body::None };
+    let req = Req { method, url: ep, headers: vec![], body: Body::None, cookies: false };
     let token = s.access_token.clone().or_else(|| run.session.access_token.clone());
     let resp = send_with_token(run, req, ResourceAuth::Auto, token).await?;
     let mut doc = resp.doc();
@@ -261,14 +299,28 @@ pub async fn userinfo(run: &mut Run<'_>, s: &UserinfoStep) -> Result<Output> {
     }
     let claims = if resp.header("content-type").is_some_and(|c| c.starts_with("application/jwt")) {
         let (_, c) = verify_server_jwt(run, resp.body.trim(), "UserInfo response").await?;
-        run.check("UserInfo iss matches", c["iss"].as_str() == run.issuer().ok().as_deref(), Error, "", Some("OpenID Connect Core §5.3.2"));
+        run.check(
+            "userinfo.iss",
+            "UserInfo iss matches",
+            c["iss"].as_str() == run.issuer().ok().as_deref(),
+            Error,
+            "",
+            Some("OpenID Connect Core §5.3.2"),
+        );
         doc["body"] = c.clone();
         c
     } else {
         resp.json().unwrap_or(Value::Null)
     };
     if let Some(sub) = run.session.id_token_claims.as_ref().and_then(|c| c["sub"].as_str()) {
-        run.check("sub matches the ID token", claims["sub"].as_str() == Some(sub), Error, "", Some("OpenID Connect Core §5.3.2"));
+        run.check(
+            "userinfo.sub",
+            "sub matches the ID token",
+            claims["sub"].as_str() == Some(sub),
+            Error,
+            "",
+            Some("OpenID Connect Core §5.3.2"),
+        );
     }
     Ok(Output::ok(doc))
 }
@@ -286,6 +338,7 @@ pub async fn request(run: &mut Run<'_>, s: &RequestStep) -> Result<Output> {
         url: s.url.clone(),
         headers: vec![],
         body,
+        cookies: s.cookies,
     };
     for (k, v) in &s.headers {
         req.set_header(k, v.clone());
@@ -328,17 +381,17 @@ pub async fn validate_jwt(run: &mut Run<'_>, s: &ValidateJwtStep) -> Result<Outp
             let (_, c) = verify_server_jwt(run, &s.token, "JWT").await?;
             let now = crate::now() as i64;
             if let Some(exp) = c["exp"].as_i64() {
-                run.check("not expired", exp + 60 > now, Error, "", Some("RFC 7519 §4.1.4"));
+                run.check("jwt.exp", "not expired", exp + 60 > now, Error, "", Some("RFC 7519 §4.1.4"));
             }
             if let Some(nbf) = c["nbf"].as_i64() {
-                run.check("not before nbf", nbf - 60 <= now, Error, "", Some("RFC 7519 §4.1.5"));
+                run.check("jwt.nbf", "not before nbf", nbf - 60 <= now, Error, "", Some("RFC 7519 §4.1.5"));
             }
             c
         }
     };
     if let Some(aud) = &s.audience {
         let ok = claims["aud"].as_str() == Some(aud) || claims["aud"].as_array().is_some_and(|a| a.iter().any(|x| x.as_str() == Some(aud)));
-        run.check("aud matches", ok, Error, format!("aud {}", claims["aud"]), Some("RFC 7519 §4.1.3"));
+        run.check("jwt.aud", "aud matches", ok, Error, format!("aud {}", claims["aud"]), Some("RFC 7519 §4.1.3"));
     }
     let header = crate::jose::decode(&super::decrypt_if_needed(run, &s.token)?).map(|(h, _)| h).unwrap_or(Value::Null);
     Ok(Output::ok(json!({ "header": header, "claims": claims })))

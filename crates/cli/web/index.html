@@ -63,6 +63,14 @@ aside h2 { font-size: 12px; text-transform: uppercase; letter-spacing: .05em; co
 .tabs { display: flex; gap: 4px; }
 .tabs button.on { border-color: var(--accent); color: var(--accent); }
 .muted { color: var(--muted); }
+.folder { display: flex; gap: 4px; align-items: center; margin-top: 6px; color: var(--muted); font-size: 12px; }
+.folder .n { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.folder button { padding: 0 6px; font-size: 12px; }
+.tagbar { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; padding: 6px 8px; border-bottom: 1px solid var(--border); }
+.tagbar button { padding: 0 8px; border-radius: 10px; font-size: 12px; }
+.tagbar button.inc { border-color: var(--pass); color: var(--pass); }
+.tagbar button.skip { border-color: var(--fail); color: var(--fail); text-decoration: line-through; }
+tr.row { cursor: pointer; } tr.row:hover { background: var(--sel); }
 .pass { color: var(--pass); } .fail { color: var(--fail); } .warn { color: var(--warn); }
 .step { border: 1px solid var(--border); border-radius: 6px; margin: 6px 0; background: var(--panel); }
 .step > .head { display: flex; gap: 8px; padding: 6px 8px; cursor: pointer; align-items: baseline; }
@@ -102,7 +110,9 @@ summary { cursor: pointer; }
       <span class="name" id="filename">No file open</span>
       <button id="save" disabled>Save</button>
       <button id="run" class="primary" disabled>Run</button>
+      <button id="run-all" disabled title="Run every flow in the project, or the ones the tag filter leaves in">Run all</button>
     </div>
+    <div class="tagbar" id="tagbar" hidden></div>
     <textarea id="editor"></textarea>
     <div class="diags" id="diags"></div>
   </section>
@@ -148,7 +158,7 @@ async function api(path, opts = {}) {
   return (r.headers.get("content-type") || "").includes("json") ? r.json() : r.text();
 }
 
-const state = { project: null, path: null, saved: "", view: "run", run: null, git: null, diff: null, gitOut: "" };
+const state = { batch: null, tagFilter: {}, project: null, path: null, saved: "", view: "run", run: null, git: null, diff: null, gitOut: "" };
 
 const cm = CodeMirror.fromTextArea($("editor"), {
   lineNumbers: true, indentUnit: 2, tabSize: 2, matchBrackets: true, readOnly: "nocursor",
@@ -168,12 +178,25 @@ async function loadProject() {
   env.replaceChildren(...p.environments.map((e) => el("option", { value: e, selected: e === current }, e)));
   $("tab-git").hidden = !p.git;
   renderLists();
+  renderTags();
+  updateBar();
 }
 
 function renderLists() {
   const p = state.project;
   const item = (path, label) => el("div", { class: "item" + (path === state.path ? " active" : ""), title: path, onclick: () => openFile(path) }, label);
-  $("flows").replaceChildren(...(p.flows.length ? p.flows.map((f) => item(f, f.replace(/^flows\//, ""))) : [el("div", { class: "muted" }, "No flows")]));
+  const rows = [];
+  let dir = null;
+  for (const f of p.flows) {
+    const d = f.slice(0, f.lastIndexOf("/"));
+    if (d !== dir) {
+      dir = d;
+      if (d !== "flows") rows.push(el("div", { class: "folder" }, el("span", { class: "n", title: d }, d.replace(/^flows\//, "") + "/"),
+        el("button", { title: "Run every flow in " + d, disabled: busy(), onclick: () => startBatch([d]).catch((e) => alert(e.message)) }, "Run folder")));
+    }
+    rows.push(item(f, f.replace(/^flows\//, "")));
+  }
+  $("flows").replaceChildren(...(rows.length ? rows : [el("div", { class: "muted" }, "No flows")]));
   $("files").replaceChildren(...p.files.filter((f) => !p.flows.includes(f)).map((f) => item(f, f)));
 }
 
@@ -196,7 +219,22 @@ async function openFile(path) {
 function updateBar() {
   $("filename").textContent = state.path ? state.path + (dirty() ? " •" : "") : "No file open";
   $("save").disabled = !dirty();
-  $("run").disabled = !state.path || !state.project.flows.includes(state.path) || (state.run && !state.run.done);
+  $("run").disabled = !state.path || !state.project.flows.includes(state.path) || busy();
+  $("run-all").disabled = !state.project || !state.project.flows.length || busy();
+}
+
+/** A run or a batch is in progress; flows may share test users and sessions, so only one at a time. */
+function busy() { return !!((state.run && !state.run.done) || (state.batch && !state.batch.done)); }
+
+// Tag filter for Run all: a tag cycles through off, include (only flows with it) and skip (never flows with it).
+function renderTags() {
+  const tags = state.project ? state.project.tags : [];
+  const bar = $("tagbar");
+  bar.hidden = !tags.length;
+  const next = { undefined: "inc", inc: "skip", skip: undefined };
+  setChildren(bar, el("span", { class: "muted" }, "Run all tags:"), tags.map((t) =>
+    el("button", { class: state.tagFilter[t] || "", title: "click to cycle: include, skip, off", onclick: () => { state.tagFilter[t] = next[state.tagFilter[t]]; renderTags(); } },
+      (state.tagFilter[t] === "inc" ? "+ " : state.tagFilter[t] === "skip" ? "− " : "") + t)));
 }
 
 async function save() {
@@ -245,7 +283,13 @@ async function startRun() {
   if (dirty()) await save();
   const flow = state.path;
   const { id } = await api("/runs", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ flow, environment: $("env").value || null }) });
-  state.run = { id, flow, steps: [], reports: {}, notices: [], prompt: null, report: null, done: false, open: new Set() };
+  state.batch = null;
+  await followRun(id, flow);
+}
+
+/** Shows a run (started now or by a batch) and follows its events until it ends. */
+async function followRun(id, flow, fromBatch = false) {
+  state.run = { id, flow, fromBatch, steps: [], reports: {}, notices: [], prompt: null, report: null, done: false, open: new Set() };
   showView("run");
   updateBar();
   let after = 0;
@@ -312,11 +356,13 @@ function renderRun() {
   if (state.view !== "run") return;
   const run = state.run;
   const panel = $("panel");
+  if (!run && state.batch) { renderBatch(); return; }
   if (!run) { panel.replaceChildren(el("div", { class: "empty" }, "Open a flow and press Run.")); return; }
   const report = run.report;
   const counts = report ? report.steps.reduce((a, s) => (a[s.status]++, a), { passed: 0, failed: 0, skipped: 0 }) : null;
   setChildren(panel,
     el("div", { class: "bar" },
+      run.fromBatch ? el("button", { onclick: () => { state.run = null; renderRun(); updateBar(); } }, "← Batch") : null,
       el("span", { class: "name" }, run.title || run.flow),
       run.done ? null : el("button", { onclick: () => api(`/runs/${run.id}/cancel`, { method: "POST" }) }, "Cancel")),
     report ? el("div", { class: "summary " + (report.passed ? "pass" : "fail") },
@@ -333,6 +379,55 @@ function renderRun() {
           el("span", { class: cls }, m), el("span", { class: "t" }, s.name), r ? el("span", { class: "muted" }, `${r.kind} · ${r.duration_ms}ms`) : null),
         r ? el("div", { class: "body" }, stepBody(r)) : null);
     }));
+}
+
+// ----------------------------------------------------------------- batches
+
+/** Runs the flows under `paths` (none: every flow) that the tag filter leaves in. */
+async function startBatch(paths, useTags = false) {
+  if (dirty()) await save();
+  const f = state.tagFilter;
+  const tags = useTags ? Object.keys(f).filter((t) => f[t] === "inc") : [];
+  const skip_tags = useTags ? Object.keys(f).filter((t) => f[t] === "skip") : [];
+  const { id } = await api("/batches", { method: "POST", headers: { "content-type": "application/json" },
+    body: JSON.stringify({ paths, tags, skip_tags, environment: $("env").value || null }) });
+  const label = (paths.length ? paths.join(", ") : "All flows") + (tags.length ? " +" + tags.join(" +") : "") + (skip_tags.length ? " −" + skip_tags.join(" −") : "");
+  state.run = null;
+  state.batch = { id, label, items: [], done: false };
+  showView("run");
+  updateBar();
+  renderLists();
+  let after = 0;
+  while (state.batch && state.batch.id === id && !state.batch.done) {
+    try {
+      const r = await api(`/batches/${id}?after=${after}`);
+      after = r.version;
+      Object.assign(state.batch, { items: r.items, done: r.done });
+    } catch (e) {
+      state.batch.error = e.message;
+      state.batch.done = true;
+    }
+    renderRun();
+    updateBar();
+    renderLists();
+  }
+}
+
+function renderBatch() {
+  const b = state.batch;
+  const n = (s) => b.items.filter((i) => i.status === s).length;
+  const finished = n("passed") + n("failed");
+  setChildren($("panel"),
+    el("div", { class: "bar" }, el("span", { class: "name" }, b.label),
+      b.done ? null : el("button", { onclick: () => api(`/batches/${b.id}/cancel`, { method: "POST" }).catch((e) => alert(e.message)) }, "Stop")),
+    el("div", { class: "summary " + (n("failed") ? "fail" : b.done && !n("cancelled") ? "pass" : "") },
+      `${b.done ? (n("cancelled") ? "STOPPED" : n("failed") ? "FAILED" : "PASSED") : "RUNNING"}: ${finished} of ${b.items.length} run, ${n("passed")} passed, ${n("failed")} failed` + (n("cancelled") ? `, ${n("cancelled")} not run` : "")),
+    b.error ? el("pre", { class: "fail" }, b.error) : null,
+    el("table", {}, b.items.map((i) => {
+      const [m, cls] = { passed: mark.passed, failed: mark.failed, running: mark.running, cancelled: mark.skipped, queued: mark.pending }[i.status];
+      return el("tr", { class: "row", title: i.run ? "Open the result" : "Not started", onclick: () => i.run && followRun(i.run, i.flow, true) },
+        el("td", { class: cls }, m), el("td", {}, i.flow.replace(/^flows\//, "")), el("td", { class: "muted" }, i.duration_ms != null ? i.duration_ms + "ms" : ""));
+    })));
 }
 
 function promptView(run) {
@@ -400,6 +495,7 @@ document.addEventListener("keydown", (e) => {
 });
 window.addEventListener("beforeunload", (e) => { if (dirty()) e.preventDefault(); });
 $("save").onclick = () => save().catch((e) => alert(e.message));
+$("run-all").onclick = () => startBatch([], true).catch((e) => alert(e.message));
 $("run").onclick = () => startRun().catch((e) => alert(e.message));
 $("tab-run").onclick = () => showView("run");
 $("tab-git").onclick = () => showView("git");

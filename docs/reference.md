@@ -71,6 +71,7 @@ login_script = [
   { fill = "#username", value = "{{ username }}" },
   { fill = "#password", value = "{{ secrets.password }}" },
   { click = "button[type=submit]" },
+  { fail_if = ".error" },       # stop at once when the login page shows an error
   { click = "#consent", optional = true },
 ]
 
@@ -104,14 +105,15 @@ Every step accepts:
 | `audit` | metadata against RFC 9700, 9207, 10017, 8252, ... | `profile = confidential\|browser\|native` |
 | `register` / `manage_client` | RFC 7591 / RFC 7592 | `metadata`, `initial_access_token`, `action = read\|update\|delete` |
 | `authorize` | front-channel request and response | `response_type`, `response_mode`, `pkce`, `par`, `request_object`, `duplicate_params`, `request_uri`, `authorization_details`, `resource`, `acr_values`, `max_age`, `prompt`, `claims`, `dpop_jkt`, `params`, `remove`, `login`, `login_script` |
-| `token` | any grant | `grant_type` (`authorization_code`, `refresh_token`, `client_credentials`, `password`, `token_exchange`, `jwt_bearer`, `saml2_bearer`, `device_code`, or any URI), grant parameters, `assertion_claims`, `validate_access_token`, `params`, `remove` |
+| `token` | any grant | `grant_type` (`authorization_code`, `refresh_token`, `client_credentials`, `password`, `token_exchange`, `jwt_bearer`, `saml2_bearer`, `device_code`, or any URI), grant parameters, `assertion_claims`, `validate_access_token`, `headers`, `params`, `remove` |
 | `device` | RFC 8628 with polling | `scope`, `poll`, `login`, `login_script` (`{{ session.user_code }}` is available) |
 | `introspect` | RFC 7662, JWT responses per RFC 9701 | `token`, `token_type_hint`, `jwt_response` |
 | `revoke` | RFC 7009 | `token`, `token_type_hint` |
 | `userinfo` | OIDC UserInfo, JSON or JWT | `method`, `access_token` |
-| `request` | call a protected resource | `url`, `method`, `headers`, `json`/`form`/`body`, `auth = auto\|bearer\|bearer_body\|bearer_query\|dpop\|none` |
+| `request` | call a protected resource, or any URL | `url`, `method`, `headers`, `json`/`form`/`body`, `auth = auto\|bearer\|bearer_body\|bearer_query\|dpop\|none`, `cookies` |
 | `validate_jwt` | ID token, RFC 9068 access token, or generic JWT | `token`, `profile`, `audience` |
 | `wait` | sleep | `seconds` |
+| `browse` | open a page in the user agent, run a script, describe where it stopped | `url`, `login = chromium\|http`, `login_script`, `timeout`; result: `url`, `title`, `status`, `text`, `forms` |
 
 `params` adds or replaces request parameters and `remove` drops default ones.
 Together they make it easy to send malformed requests on purpose.
@@ -144,6 +146,53 @@ checks are reported without failing it.
 | `chromium` | Headless Chromium runs `login_script` and intercepts the navigation to the redirect URI, so non-loopback redirect URIs work too. Failures save a screenshot to `.grantcentral/screenshots/`. |
 | `http` | Follows redirects with a cookie jar; for test IdPs or SSO sessions that need no form. |
 | `manual` | Prints the URL and waits for you to paste the redirected URL. |
+
+### Login scripts
+
+`login_script` drives the `chromium` login, one action at a time. Values are templates.
+
+| Action | Does |
+|---|---|
+| `fill = "<selector>", value = "..."` | types `value` into the input |
+| `click = "<selector>"` | clicks the element |
+| `wait = "<selector>"` | waits for the element |
+| `press = "Enter"` | presses a key in the element of the last `fill` or `click` |
+| `sleep_ms = 500` | pauses first |
+| `optional = true` | skips the action when its selector does not appear (a consent screen shown once) |
+| `timeout = 10` | seconds to wait for the selector (default 10, 3 when optional) |
+| `fail_if = "<selector>"` | from here on, stops the login with an error as soon as the selector appears, instead of waiting for the redirect until the step's `timeout` |
+
+Put `fail_if` after the action that submits the form, with the login page's error element, so a wrong password fails in a second whatever status code the page has. Several can be given, one per action, for logins with more than one page.
+
+### Continuing a browser session over HTTP
+
+Each flow has one cookie jar for its user agent. Logins (`chromium` and `http`) and `browse` steps add the cookies they end up with; a `request` step with `cookies = true` sends the jar's cookies for its URL and keeps the ones the response sets. Nothing else uses the jar, so flows without `cookies = true` behave as before. Together with `browse`, this tests multi-step logins: stop at a page, then resubmit its form with a field changed or missing.
+
+```toml
+[[steps]]
+id = "otp_page"
+type = "browse"
+url = "{{ session.metadata.authorization_endpoint }}?client_id={{ client.client_id }}&response_type=code&scope=openid&redirect_uri={{ client.redirect_uri }}"
+login = "chromium"
+login_script = [
+  { fill = "#username", value = "{{ username }}" },
+  { fill = "#password", value = "{{ secrets.password }}" },
+  { click = "[type=submit]" },
+  { wait = "form" },
+]
+assert = ["forms | length > 0"]
+
+[[steps]]
+name = "an empty second factor is refused"
+type = "request"
+url = "{{ steps.otp_page.forms[0].action }}"
+auth = "none"
+cookies = true
+form = { otp = "" }
+expect = "error"
+```
+
+`steps.<id>.forms` lists each form's absolute `action`, `method`, `id` and `fields` (inputs, textareas and selects with their values, hidden ones included). Sent cookies appear in the report's request headers.
 
 `grantcentral run --login chromium` overrides every step, which is the usual
 setting for CI. Point `--chrome` or `CHROME` at the browser, and add
@@ -217,12 +266,151 @@ The server checks the project files once a second, so files you add, remove or
 edit in another editor show up in the UI right away. An open file reloads only
 if it has no unsaved changes.
 
+### Running many flows
+
+The Run button runs the open flow. For batches, the UI offers the selections
+`grantcentral run` has:
+
+- **Run all** (beside Run) runs every flow in the project in the selected environment.
+- **Run folder**, on a folder heading in the flow list, runs every flow under it.
+- The **tag filter** under the editor bar applies to Run all. Click a tag to cycle it
+  through off, include (only flows with the tag) and skip (never flows with it), like
+  `--tag` and `--skip-tag`. A project that skips `known-finding` runs the rest of an AIProbe report.
+
+Flows run one at a time, because flows may share test users and sessions. The result
+panel lists each flow with its outcome and duration and updates as the batch runs;
+click a row to open that flow's steps (the Batch button returns to the list). Stop
+cancels the running flow and leaves the queued ones unrun. Run buttons are disabled while
+a run or batch is in progress.
+
+The UI calls one endpoint, and scripts that hold the token can too. `POST /api/batches`
+takes `{ "paths": [...], "tags": [...], "skip_tags": [...], "environment": "...",
+"login": "chromium", "vars": {} }`. `paths` are flow files or folders relative to the
+project root (none: every flow). The server selects with the code behind `grantcentral
+run`, so both pick the same flows; a selection that matches no flow is a 400. It returns
+`{ "id" }`. `GET /api/batches/{id}?after=N` long-polls for the batch (`items` with `flow`,
+`run`, `status` of queued, running, passed, failed or cancelled, and `duration_ms`, plus
+`version` and `done`); pass the last `version` as `after`. `run` is an ordinary run id for
+`/api/runs/{run}/events`. `POST /api/batches/{id}/cancel` stops the batch. Like every API
+call, these need the token and pass the `Host` check.
+
 ## Git
 
 The web UI shows status and diffs, commit, pull
 (fast-forward only) and push. It does this by running your installed `git`, so
 SSH keys and credential helpers work as they do in your terminal. Branching
 and conflict resolution are left to your usual git tools.
+
+## Using grantcentral-core as a library
+
+`grantcentral_core::run_flow(&project, "flows/x.toml", &opts, &io)` runs a flow from a project directory. To run a flow you built or generated in code, without writing files, use `run_flow_with`:
+
+```rust
+let input = FlowInput {
+    file: "generated/pkce.toml",          // label in the report
+    flow: &flow,                          // grantcentral_core::model::Flow
+    environment: Some("lab"),             // label in the report
+    env: &env,                            // grantcentral_core::model::EnvironmentFile
+    secrets: BTreeMap::from([("client_secret".into(), value)]), // override env [secrets] of the same name
+    root: &dir,                           // base for relative paths (ca_cert, keys, screenshots)
+};
+let report = run_flow_with(input, &opts, &io).await;
+```
+
+For the same flow and environment, both produce the same report. Secret values passed in are redacted like any other secret, and avoid setting process-wide env variables from a multi-threaded caller.
+
+## Check ids
+
+Every check in a report has a stable `id` next to its `name`. Names are written for people and may be reworded in any release; ids change only in a breaking release, so use ids to track a check across runs and upgrades (JSON reports, JUnit failure text, library callers). `{k}`, `{ep}` and `{claim}` stand for the field, endpoint or claim the check is about; `<what>.signature` is the signature check of a server-signed JWT (`id_token`, `access_token`, `introspection_response`, ...).
+
+| Id | Name |
+|---|---|
+| `access_token.client_id` | client_id matches |
+| `access_token.exp` | not expired |
+| `access_token.iss` | iss matches the issuer |
+| `access_token.jwt` | access token is a JWT |
+| `access_token.typ` | typ is at+jwt |
+| `access_token.{claim}.present` | {claim} present |
+| `audit.client_auth.asymmetric` | asymmetric client authentication offered |
+| `audit.device` | cross-device flow present |
+| `audit.implicit` | implicit grant not offered |
+| `audit.introspection` | introspection endpoint offered |
+| `audit.iss_parameter` | iss in authorization responses |
+| `audit.par` | pushed authorization requests offered |
+| `audit.password` | password grant not offered |
+| `audit.pkce.plain` | PKCE plain not offered |
+| `audit.pkce.s256` | PKCE S256 supported |
+| `audit.refresh_rotation` | refresh token rotation |
+| `audit.revocation` | revocation endpoint offered |
+| `audit.sender_constrained` | sender-constrained tokens offered |
+| `audit.{k}.none` | {k} excludes none |
+| `authorize.code.present` | code present |
+| `authorize.iss.id_token` | iss parameter matches the ID token iss |
+| `authorize.iss.matches` | iss matches the issuer |
+| `authorize.iss.present` | iss present |
+| `authorize.redirect.loopback_ip` | loopback redirect uses an IP literal |
+| `authorize.state` | state matches |
+| `device.user_code.entropy` | user code has enough entropy |
+| `device.user_code.lifetime` | user code is short-lived |
+| `device.{k}.present` | {k} present |
+| `discovery.issuer.form` | issuer has no query or fragment |
+| `discovery.issuer.matches` | issuer matches |
+| `discovery.jwks.keys` | JWKS has a keys array |
+| `discovery.jwks_uri.present` | jwks_uri present |
+| `discovery.response_types_supported.present` | response_types_supported present |
+| `discovery.signed_metadata.iss` | signed_metadata iss matches (signature not verified) |
+| `discovery.tls` | endpoints use TLS |
+| `discovery.{ep}.present` | {ep} present |
+| `id_token.at_hash` | at_hash matches |
+| `id_token.at_hash.present` | at_hash present |
+| `id_token.aud` | ID token aud contains the client_id |
+| `id_token.auth_time.present` | auth_time present (max_age was requested) |
+| `id_token.azp` | ID token azp is the client_id |
+| `id_token.c_hash` | c_hash matches |
+| `id_token.exp` | ID token not expired |
+| `id_token.iat.present` | ID token iat present |
+| `id_token.iss` | ID token iss matches the issuer |
+| `id_token.nonce` | ID token nonce matches |
+| `id_token.sub.present` | ID token sub present |
+| `implicit.avoided` | implicit grant avoided |
+| `introspect.active` | active is a boolean |
+| `introspect.cnf.jkt` | cnf.jkt matches the DPoP key |
+| `introspect.cnf.x5t` | cnf.x5t#S256 matches the client certificate |
+| `introspect.jwt.aud` | aud is the client_id |
+| `introspect.jwt.content_type` | content type is application/token-introspection+jwt |
+| `introspect.jwt.iss` | iss matches the issuer |
+| `introspect.jwt.typ` | typ is token-introspection+jwt |
+| `jwt.aud` | aud matches |
+| `jwt.exp` | not expired |
+| `jwt.nbf` | not before nbf |
+| `manage.client_id.matches` | client_id matches |
+| `manage.delete.status` | responds 204 No Content |
+| `par.expires_in.present` | PAR expires_in present |
+| `par.request_uri.present` | PAR request_uri present |
+| `par.status` | PAR responds 201 Created |
+| `password.avoided` | password grant avoided |
+| `refresh.rotated` | refresh token rotated |
+| `register.client_id.present` | client_id present |
+| `register.client_secret_expires_at.present` | client_secret_expires_at present |
+| `register.management` | client management supported |
+| `register.status` | responds 201 Created |
+| `resource.query_token.avoided` | bearer token in query avoided |
+| `resource_metadata.authorization_servers` | authorization_servers lists the issuer |
+| `resource_metadata.resource.matches` | resource matches |
+| `revoke.status` | responds 200 OK |
+| `token.access_token.present` | access_token present |
+| `token.cnf.jkt` | cnf.jkt matches the DPoP key |
+| `token.cnf.x5t` | cnf.x5t#S256 matches the client certificate |
+| `token.cnf.x5t.present` | access token is certificate-bound |
+| `token.expires_in.present` | expires_in present |
+| `token.no_store` | Cache-Control: no-store |
+| `token.token_type.bearer` | token_type is Bearer |
+| `token.token_type.dpop` | token_type is DPoP |
+| `token.token_type.present` | token_type present |
+| `token_exchange.issued_token_type.present` | issued_token_type present |
+| `userinfo.iss` | UserInfo iss matches |
+| `userinfo.sub` | sub matches the ID token |
+| `<what>.signature` | &lt;what&gt; signature verifies |
 
 ## Specification coverage
 

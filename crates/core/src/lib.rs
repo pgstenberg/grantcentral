@@ -13,7 +13,7 @@ pub mod report;
 pub mod secrets;
 pub mod template;
 
-pub use engine::{Event, RunHandle, RunOptions, run_flow, start_run};
+pub use engine::{Event, FlowInput, Io, RunHandle, RunOptions, run_flow, run_flow_with, start_run};
 pub use project::Project;
 pub use report::{RunReport, StepReport, StepStatus};
 

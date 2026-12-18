@@ -2,7 +2,7 @@
 //! and captures, and streams events to whichever front end is attached.
 
 use crate::http::Http;
-use crate::model::{ClientConfig, Expect, LoginMode, Step, StepKind};
+use crate::model::{ClientConfig, EnvironmentFile, Expect, Flow, LoginMode, Step, StepKind};
 use crate::project::Project;
 use crate::report::{AssertionResult, Check, RunReport, Severity, StepReport, StepStatus};
 use crate::template::Templates;
@@ -175,8 +175,25 @@ impl Run<'_> {
         Value::Object(m)
     }
 
-    pub fn check(&mut self, name: impl Into<String>, passed: bool, severity: Severity, detail: impl Into<String>, spec: Option<&str>) {
-        self.checks.push(Check { name: name.into(), passed, severity, detail: detail.into(), spec: spec.map(str::to_string) });
+    /// Records a check. `id` is stable across releases (see "Check ids" in `docs/reference.md`);
+    /// `name` is for people and may be reworded.
+    pub fn check(
+        &mut self,
+        id: impl Into<String>,
+        name: impl Into<String>,
+        passed: bool,
+        severity: Severity,
+        detail: impl Into<String>,
+        spec: Option<&str>,
+    ) {
+        self.checks.push(Check {
+            id: id.into(),
+            name: name.into(),
+            passed,
+            severity,
+            detail: detail.into(),
+            spec: spec.map(str::to_string),
+        });
     }
 
     pub fn log(&mut self, message: impl Into<String>) {
@@ -248,18 +265,56 @@ impl Run<'_> {
 pub async fn run_flow(project: &Project, flow_rel: &str, opts: &RunOptions, io: &Io) -> RunReport {
     let started = Instant::now();
     let environment = opts.environment.clone().or_else(|| project.default_environment());
-    let mut report = RunReport {
-        flow: flow_rel.to_string(),
-        file: flow_rel.to_string(),
-        environment: environment.clone(),
-        started_at: crate::now(),
-        duration_ms: 0,
-        passed: false,
-        error: None,
-        steps: vec![],
-        redactions: vec![],
-    };
-    if let Err(e) = run_inner(project, flow_rel, environment.as_deref(), opts, io, &mut report).await {
+    let loaded = project.load_flow(flow_rel).and_then(|flow| {
+        let env = match environment.as_deref() {
+            Some(name) => project.load_environment(name).with_context(|| format!("loading environment {name}"))?,
+            None => Default::default(),
+        };
+        Ok((flow, env))
+    });
+    match loaded {
+        Ok((flow, env)) => {
+            let input = FlowInput {
+                file: flow_rel,
+                flow: &flow,
+                environment: environment.as_deref(),
+                env: &env,
+                secrets: BTreeMap::new(),
+                root: &project.root,
+            };
+            run_flow_with(input, opts, io).await
+        }
+        Err(e) => {
+            let mut report = empty_report(flow_rel, environment);
+            report.error = Some(format!("{e:#}"));
+            report.duration_ms = started.elapsed().as_millis() as u64;
+            let _ = io.events.send(Event::RunFinished { report: report.clone() });
+            report
+        }
+    }
+}
+
+/// A flow to run without a project directory: for callers that build or generate flows in code.
+pub struct FlowInput<'a> {
+    /// Shown as the report's `file` (and its `flow` when the flow has no name).
+    pub file: &'a str,
+    pub flow: &'a Flow,
+    /// The environment's name, for the report only.
+    pub environment: Option<&'a str>,
+    pub env: &'a EnvironmentFile,
+    /// Secret values by name, available as `{{ secrets.name }}` and redacted from the report.
+    /// They take precedence over the environment's `[secrets]` references of the same name.
+    pub secrets: BTreeMap<String, String>,
+    /// Base for relative paths (`ca_cert`, keys, screenshots, `file` secrets).
+    pub root: &'a Path,
+}
+
+/// Runs a flow from memory. [`run_flow`] loads the project's files and calls this; for the
+/// same flow and environment both produce the same report.
+pub async fn run_flow_with(input: FlowInput<'_>, opts: &RunOptions, io: &Io) -> RunReport {
+    let started = Instant::now();
+    let mut report = empty_report(input.file, input.environment.map(str::to_string));
+    if let Err(e) = run_inner(&input, opts, io, &mut report).await {
         report.error = Some(format!("{e:#}"));
         report.passed = false;
     }
@@ -268,19 +323,22 @@ pub async fn run_flow(project: &Project, flow_rel: &str, opts: &RunOptions, io: 
     report
 }
 
-async fn run_inner(
-    project: &Project,
-    flow_rel: &str,
-    environment: Option<&str>,
-    opts: &RunOptions,
-    io: &Io,
-    report: &mut RunReport,
-) -> Result<()> {
-    let flow = project.load_flow(flow_rel)?;
-    let env = match environment {
-        Some(name) => project.load_environment(name).with_context(|| format!("loading environment {name}"))?,
-        None => Default::default(),
-    };
+fn empty_report(file: &str, environment: Option<String>) -> RunReport {
+    RunReport {
+        flow: file.to_string(),
+        file: file.to_string(),
+        environment,
+        started_at: crate::now(),
+        duration_ms: 0,
+        passed: false,
+        error: None,
+        steps: vec![],
+        redactions: vec![],
+    }
+}
+
+async fn run_inner(input: &FlowInput<'_>, opts: &RunOptions, io: &Io, report: &mut RunReport) -> Result<()> {
+    let (flow, env, flow_rel) = (input.flow, input.env, input.file);
     report.flow = flow.name.clone().unwrap_or_else(|| flow_rel.to_string());
     let _ = io.events.send(Event::RunStarted {
         flow: report.flow.clone(),
@@ -288,7 +346,10 @@ async fn run_inner(
         steps: flow.steps.iter().map(Step::label).collect(),
     });
 
-    let (secrets, mut problems) = crate::secrets::resolve(&env.secrets, &project.root);
+    let given: Vec<&String> = input.secrets.keys().collect();
+    let refs: BTreeMap<_, _> = env.secrets.iter().filter(|(k, _)| !given.contains(k)).map(|(k, v)| (k.clone(), v.clone())).collect();
+    let (mut secrets, mut problems) = crate::secrets::resolve(&refs, input.root);
+    secrets.extend(input.secrets.clone());
     report.redactions = secrets.values().cloned().collect();
     let mut vars: Map<String, Value> = flow.vars.clone().into_iter().collect();
     vars.extend(env.vars.clone());
@@ -316,9 +377,9 @@ async fn run_inner(
     // Secret values used directly in the client config are redacted as well.
     report.redactions.extend(client.client_secret.clone());
 
-    let http = Http::new(&client, &project.root)?;
+    let http = Http::new(&client, input.root)?;
     let mut run = Run {
-        root: &project.root,
+        root: input.root,
         client,
         http,
         tpl,

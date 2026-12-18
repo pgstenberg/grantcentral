@@ -51,7 +51,7 @@ pub async fn token(run: &mut Run<'_>, s: &TokenStep) -> Result<Output> {
         "password" => {
             set(&mut f, "username", required(s.username.clone(), "username")?);
             set(&mut f, "password", required(s.password.clone(), "password")?);
-            run.check("password grant avoided", false, Warning, "", Some("RFC 9700 §2.4"));
+            run.check("password.avoided", "password grant avoided", false, Warning, "", Some("RFC 9700 §2.4"));
         }
         URN_TOKEN_EXCHANGE => {
             set(&mut f, "subject_token", required(s.subject_token.clone().or_else(|| run.session.access_token.clone()), "subject_token")?);
@@ -92,6 +92,9 @@ pub async fn token(run: &mut Run<'_>, s: &TokenStep) -> Result<Output> {
 
     let mut req = Req::form(&ep, f);
     authenticate(run, &mut req, &ep)?;
+    for (k, v) in &s.headers {
+        req.set_header(k, v.clone());
+    }
     let resp = send_dpop(run, req, None).await?;
     handle_token_response(run, resp, &grant, s.validate_access_token).await
 }
@@ -126,14 +129,22 @@ pub async fn device(run: &mut Run<'_>, s: &DeviceStep) -> Result<Output> {
     }
     let b = resp.json().unwrap_or(Value::Null);
     for k in ["device_code", "user_code", "verification_uri", "expires_in"] {
-        run.check(format!("{k} present"), !b[k].is_null(), Error, "", spec);
+        run.check(format!("device.{k}.present"), format!("{k} present"), !b[k].is_null(), Error, "", spec);
     }
     let expires_in = b["expires_in"].as_u64().unwrap_or(600);
     // RFC 10027 asks for short-lived codes; RFC 8628's example uses 30 minutes.
-    run.check("user code is short-lived", expires_in <= 1800, Warning, format!("expires_in {expires_in}s"), Some("RFC 10027 §6.1"));
+    run.check(
+        "device.user_code.lifetime",
+        "user code is short-lived",
+        expires_in <= 1800,
+        Warning,
+        format!("expires_in {expires_in}s"),
+        Some("RFC 10027 §6.1"),
+    );
     let user_code = b["user_code"].as_str().unwrap_or("").to_string();
     let significant = user_code.chars().filter(|c| c.is_ascii_alphanumeric()).count();
     run.check(
+        "device.user_code.entropy",
         "user code has enough entropy",
         significant >= 8,
         Warning,

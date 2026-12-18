@@ -33,4 +33,10 @@ if [ -z "${CHROME:-}" ] && ! command -v chromium chromium-browser google-chrome 
   echo "no Chrome found: skipping flows tagged chromium"
   skip=(--skip-tag chromium)
 fi
-"$bin" -C "$here/project" run "${skip[@]}" "$@"
+rc=0
+"$bin" -C "$here/project" run "${skip[@]}" "$@" || rc=$?
+# The web UI's batch API, with the default binary only (not through docker or a downloaded binary).
+if [ "$rc" = 0 ] && [ -z "${GRANTCENTRAL:-}" ] && command -v python3 > /dev/null; then
+  "$here/batch-api.sh" "$bin" || rc=$?
+fi
+exit $rc
