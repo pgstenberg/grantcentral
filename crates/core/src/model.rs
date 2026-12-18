@@ -406,6 +406,10 @@ pub struct BrowserAction {
     pub optional: bool,
     /// Seconds to wait for the selector (default 10, 3 when optional).
     pub timeout: Option<u64>,
+    /// CSS selector that means the login failed, e.g. the login page's error message. From this
+    /// action on, the login stops with an error as soon as it appears instead of waiting for the
+    /// redirect until the timeout. Put it after the action that submits the form.
+    pub fail_if: Option<String>,
 }
 
 /// Request parameters: extra values are added, existing ones replaced.

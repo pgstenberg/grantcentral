@@ -608,44 +608,61 @@ mod chromium {
         }
 
         let deadline = Instant::now() + timeout;
+        // `fail_if` selectors the script has reached; watched until the login ends.
+        let mut watches = Vec::new();
         let script_result = tokio::select! {
             cb = &mut rx => return cb.map_err(|_| anyhow!("interceptor stopped"))?.map(Some),
-            r = run_script(run, page, url, script) => r,
+            r = run_script(run, page, url, script, &mut watches) => r,
         };
         if redirect.is_none() {
-            // Give the last submission a moment to land.
-            tokio::time::sleep(Duration::from_secs(2)).await;
-            return script_result.map(|_| None);
+            // Give the last submission a moment to land, and see whether it failed.
+            return match script_result {
+                Ok(()) => watch(page, &watches, Duration::from_secs(2)).await.map(|_| None),
+                Err(e) => Err(e),
+            };
         }
-        let wait = if script_result.is_ok() { deadline.saturating_duration_since(Instant::now()) } else { Duration::from_secs(3) };
-        match tokio::time::timeout(wait, rx).await {
-            Ok(Ok(cb)) => cb.map(Some),
-            _ => {
-                let here = page.url().await.ok().flatten().unwrap_or_default();
-                let title = page.get_title().await.ok().flatten().unwrap_or_default();
-                let shot = screenshot(run, page).await;
-                let why = match script_result {
-                    Err(e) => format!("{e:#}"),
-                    Ok(()) => "the login script finished but the redirect URI was not reached".into(),
-                };
-                bail!("{why}; browser is at {here} ({title}){shot}")
+        let outcome = match script_result {
+            Ok(()) => {
+                let wait = deadline.saturating_duration_since(Instant::now());
+                tokio::select! {
+                    cb = &mut rx => match cb {
+                        Ok(cb) => return cb.map(Some),
+                        Err(_) => Ok(()),
+                    },
+                    w = watch(page, &watches, wait) => w,
+                }
             }
-        }
+            Err(e) => match tokio::time::timeout(Duration::from_secs(3), &mut rx).await {
+                Ok(Ok(cb)) => return cb.map(Some),
+                _ => Err(e),
+            },
+        };
+        let here = page.url().await.ok().flatten().unwrap_or_default();
+        let title = page.get_title().await.ok().flatten().unwrap_or_default();
+        let shot = screenshot(run, page).await;
+        let why = match outcome {
+            Err(e) => format!("{e:#}"),
+            Ok(()) => "the login script finished but the redirect URI was not reached".into(),
+        };
+        bail!("{why}; browser is at {here} ({title}){shot}")
     }
 
-    async fn run_script(run: &mut Run<'_>, page: &Page, url: &str, script: &[BrowserAction]) -> Result<()> {
+    async fn run_script(run: &mut Run<'_>, page: &Page, url: &str, script: &[BrowserAction], watches: &mut Vec<String>) -> Result<()> {
         page.goto(url).await.with_context(|| format!("navigating to {url}"))?;
         let mut last: Option<Element> = None;
         for (i, a) in script.iter().enumerate() {
             let ctx = run.ctx();
             let r = |s: &Option<String>| -> Result<Option<String>> { s.as_ref().map(|s| run.tpl.render(s, &ctx)).transpose() };
             let (fill, value, click, wait, press) = (r(&a.fill)?, r(&a.value)?, r(&a.click)?, r(&a.wait)?, r(&a.press)?);
+            if let Some(sel) = r(&a.fail_if)? {
+                watches.push(sel);
+            }
             if let Some(ms) = a.sleep_ms {
                 tokio::time::sleep(Duration::from_millis(ms)).await;
             }
             let wait_for = Duration::from_secs(a.timeout.unwrap_or(if a.optional { 3 } else { 10 }));
             if let Some(sel) = fill.as_ref().or(click.as_ref()).or(wait.as_ref()) {
-                match find(page, sel, wait_for).await {
+                match find(page, sel, wait_for, watches).await? {
                     Some(el) => {
                         if fill.is_some() {
                             el.click().await?;
@@ -673,17 +690,41 @@ mod chromium {
         Ok(())
     }
 
-    async fn find(page: &Page, sel: &str, timeout: Duration) -> Option<Element> {
+    /// Waits for `sel`; fails early if a `fail_if` selector appears first.
+    async fn find(page: &Page, sel: &str, timeout: Duration, watches: &[String]) -> Result<Option<Element>> {
         let deadline = Instant::now() + timeout;
         loop {
             if let Ok(e) = page.find_element(sel).await {
-                return Some(e);
+                return Ok(Some(e));
             }
+            failed(page, watches).await?;
             if Instant::now() >= deadline {
-                return None;
+                return Ok(None);
             }
             tokio::time::sleep(Duration::from_millis(250)).await;
         }
+    }
+
+    /// Watches the `fail_if` selectors for `max`: an error as soon as one appears.
+    async fn watch(page: &Page, watches: &[String], max: Duration) -> Result<()> {
+        let deadline = Instant::now() + max;
+        loop {
+            failed(page, watches).await?;
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return Ok(());
+            }
+            tokio::time::sleep(left.min(Duration::from_millis(250))).await;
+        }
+    }
+
+    async fn failed(page: &Page, watches: &[String]) -> Result<()> {
+        for sel in watches {
+            if page.find_element(sel.as_str()).await.is_ok() {
+                bail!("login failed: `{sel}` appeared (fail_if)");
+            }
+        }
+        Ok(())
     }
 
     async fn screenshot(run: &Run<'_>, page: &Page) -> String {

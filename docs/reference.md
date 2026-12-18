@@ -71,6 +71,7 @@ login_script = [
   { fill = "#username", value = "{{ username }}" },
   { fill = "#password", value = "{{ secrets.password }}" },
   { click = "button[type=submit]" },
+  { fail_if = ".error" },       # stop at once when the login page shows an error
   { click = "#consent", optional = true },
 ]
 
@@ -145,6 +146,23 @@ checks are reported without failing it.
 | `chromium` | Headless Chromium runs `login_script` and intercepts the navigation to the redirect URI, so non-loopback redirect URIs work too. Failures save a screenshot to `.grantcentral/screenshots/`. |
 | `http` | Follows redirects with a cookie jar; for test IdPs or SSO sessions that need no form. |
 | `manual` | Prints the URL and waits for you to paste the redirected URL. |
+
+### Login scripts
+
+`login_script` drives the `chromium` login, one action at a time. Values are templates.
+
+| Action | Does |
+|---|---|
+| `fill = "<selector>", value = "..."` | types `value` into the input |
+| `click = "<selector>"` | clicks the element |
+| `wait = "<selector>"` | waits for the element |
+| `press = "Enter"` | presses a key in the element of the last `fill` or `click` |
+| `sleep_ms = 500` | pauses first |
+| `optional = true` | skips the action when its selector does not appear (a consent screen shown once) |
+| `timeout = 10` | seconds to wait for the selector (default 10, 3 when optional) |
+| `fail_if = "<selector>"` | from here on, stops the login with an error as soon as the selector appears, instead of waiting for the redirect until the step's `timeout` |
+
+Put `fail_if` after the action that submits the form, with the login page's error element, so a wrong password fails in a second whatever status code the page has. Several can be given, one per action, for logins with more than one page.
 
 ### Continuing a browser session over HTTP
 
