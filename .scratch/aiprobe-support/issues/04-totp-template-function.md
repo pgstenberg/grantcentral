@@ -20,7 +20,7 @@ login_script = [
 
 **Blocked by:** None
 
-**Status:** ready-for-agent
+**Status:** wontfix
 
 - [ ] `template.rs`: `totp` with the arguments above, base32 decoder, dynamic truncation per RFC 4226 §5.3.
 - [ ] Unit tests against the RFC 6238 Appendix B vectors (SHA1, SHA256, SHA512 at the listed times, 8 digits) and a base32 edge-case test (lowercase, spaces, padding, invalid characters).
@@ -29,3 +29,5 @@ login_script = [
 - [ ] e2e: optional; the e2e OP has no TOTP. A unit test that renders a login script value is enough.
 
 Raised by AIProbe (ticket 38, then 108): login profiles refuse TOTP until this exists; AIProbe then seeds each lab user with a known test seed.
+
+2026-12-22: AIProbe computes codes with a TOTP stub in its lab instead: a flow fetches the current code from the stub with a `request` step and types it with `{{ steps.<id>.body.code }}` (AIProbe ticket 108). Built on feat/totp-template and merged, then reverted on feat/aiprobe-support at the maintainer's request: GrantCentral stays unchanged for this.

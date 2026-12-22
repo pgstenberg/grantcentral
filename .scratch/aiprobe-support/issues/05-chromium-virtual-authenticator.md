@@ -28,7 +28,7 @@ credentials = [                       # optional: preloaded credentials (WebAuth
 
 **Blocked by:** None
 
-**Status:** ready-for-agent
+**Status:** wontfix
 
 - [ ] Spike: chromiumoxide 0.9's generated CDP types include the `WebAuthn` domain (`chromiumoxide_cdp::cdp::browser_protocol::web_authn`); check that headless Chromium in the image honours it (not verified).
 - [ ] Model: `authenticator` table on `authorize` with `deny_unknown_fields`, defaults as above, size caps on `credentials`.
@@ -39,3 +39,5 @@ credentials = [                       # optional: preloaded credentials (WebAuth
 - [ ] `docs/reference.md`: the table, the credential output, that only `chromium` supports it.
 
 Raised by AIProbe (ticket 109): passkey playbooks (user verification not enforced, cloned-authenticator counter, relying-party id and origin checks, credential bound to another user).
+
+2026-12-22: AIProbe will try a software authenticator in a lab stub over plain HTTP flows first (AIProbe ticket 109). Built on feat/virtual-authenticator and merged, then reverted on feat/aiprobe-support at the maintainer's request: GrantCentral stays unchanged for this.
