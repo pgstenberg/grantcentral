@@ -20,12 +20,12 @@ login_script = [
 
 **Blocked by:** None
 
-**Status:** done (on feat/totp-template; not merged)
+**Status:** ready-for-agent
 
-- [x] `template.rs`: `totp` with the arguments above, base32 decoder, dynamic truncation per RFC 4226 §5.3.
-- [x] Unit tests against the RFC 6238 Appendix B vectors (SHA1, SHA256, SHA512 at the listed times, 8 digits) and a base32 edge-case test (lowercase, spaces, padding, invalid characters).
-- [x] Redaction: a code rendered in a login script does not appear in a redacted report (test).
-- [x] `docs/reference.md`: the function, its arguments, that the seed belongs in `secrets`, and an example login script.
+- [ ] `template.rs`: `totp` with the arguments above, base32 decoder, dynamic truncation per RFC 4226 §5.3.
+- [ ] Unit tests against the RFC 6238 Appendix B vectors (SHA1, SHA256, SHA512 at the listed times, 8 digits) and a base32 edge-case test (lowercase, spaces, padding, invalid characters).
+- [ ] Redaction: a code rendered in a login script does not appear in a redacted report (test).
+- [ ] `docs/reference.md`: the function, its arguments, that the seed belongs in `secrets`, and an example login script.
 - [ ] e2e: optional; the e2e OP has no TOTP. A unit test that renders a login script value is enough.
 
 Raised by AIProbe (ticket 38, then 108): login profiles refuse TOTP until this exists; AIProbe then seeds each lab user with a known test seed.

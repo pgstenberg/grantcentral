@@ -128,23 +128,7 @@ Together they make it easy to send malformed requests on purpose.
 - `steps.<id>`: results of earlier steps;
 - in `assert` and `capture` only, the step's own result: `status`, `headers`, `body`, `claims`, `callback`, `challenge`, `error`, `checks`, ...
 
-Filters: `jwt` (decode), `b64url`, `b64url_decode`, `sha256`. Functions: `now()`, `random(n)` and `totp(secret, algorithm="SHA1", digits=6, period=30, offset=0)`.
-`totp` computes the RFC 6238 one-time code for the base32 `secret` (case-insensitive; spaces, dashes and `=` padding
-are ignored), using the same clock as `now()`. `algorithm` is `SHA1`, `SHA256` or `SHA512`, `digits` 6 to 8,
-`period` 1 to 300 seconds, and `offset` a whole number of periods (`-1` is the previous code). Arguments may be
-positional or keyword. Keep the seed in `secrets`, not in a variable; the rendered code is redacted from reports like a
-secret. An invalid secret is an error that does not repeat it. Example, a login with a second factor:
-
-```toml
-login_script = [
-  { fill = "#userName", value = "{{ username }}" },
-  { fill = "#password", value = "{{ secrets.password }}" },
-  { click = "form button[type=submit]" },
-  { fill = "#totp", value = "{{ totp(secrets.totp_seed) }}" },
-  { click = "form button[type=submit]" },
-]
-```
-
+Filters: `jwt` (decode), `b64url`, `b64url_decode`, `sha256`. Functions: `now()` and `random(n)`.
 A string that is exactly one `{{ expr }}` and evaluates to an object or array keeps that structure.
 
 **Checks** are protocol validations GrantCentral runs on every response, each

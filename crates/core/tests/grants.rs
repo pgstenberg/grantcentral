@@ -414,32 +414,3 @@ headers = {{ X-Forwarded-User = "alice" }}
     let resubmit = &r.steps[1];
     assert!(serde_json::to_string(resubmit).unwrap().contains("SID=s-123"), "the sent cookie is in the report");
 }
-
-#[tokio::test]
-async fn totp_code_is_redacted_from_the_report() {
-    let server = MockServer::start().await;
-    Mock::given(path("/otp")).respond_with(ResponseTemplate::new(200).set_body_json(json!({ "ok": true }))).mount(&server).await;
-    let flow = format!(
-        r#"
-[client]
-issuer = "{ISSUER}"
-client_id = "c1"
-
-[[steps]]
-type = "request"
-url = "{0}/otp"
-method = "POST"
-auth = "none"
-form = {{ otp = "{{{{ totp('GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ') }}}}" }}
-"#,
-        server.uri()
-    );
-    let (r, _) = run(&flow, &[]).await;
-    assert_passed(&r);
-    let sent = form(&server.received_requests().await.unwrap()[0])["otp"].clone();
-    assert_eq!(sent.len(), 6);
-    assert!(serde_json::to_string(&r).unwrap().contains(&sent), "the raw report holds the code");
-    let out = serde_json::to_string(&r.redacted()).unwrap();
-    assert!(!out.contains(&format!("otp={sent}")) && !out.contains(&format!("\"otp\":\"{sent}\"")), "{out}");
-    assert!(!out.contains(&sent), "{out}");
-}
