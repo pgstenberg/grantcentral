@@ -104,7 +104,7 @@ Every step accepts:
 | `discover_resource` | RFC 9728 protected resource metadata | `resource`, `url` |
 | `audit` | metadata against RFC 9700, 9207, 10017, 8252, ... | `profile = confidential\|browser\|native` |
 | `register` / `manage_client` | RFC 7591 / RFC 7592 | `metadata`, `initial_access_token`, `action = read\|update\|delete` |
-| `authorize` | front-channel request and response | `response_type`, `response_mode`, `pkce`, `par`, `request_object`, `duplicate_params`, `request_uri`, `authorization_details`, `resource`, `acr_values`, `max_age`, `prompt`, `claims`, `dpop_jkt`, `params`, `remove`, `login`, `login_script` |
+| `authorize` | front-channel request and response | `response_type`, `response_mode`, `pkce`, `par`, `request_object`, `duplicate_params`, `request_uri`, `authorization_details`, `resource`, `acr_values`, `max_age`, `prompt`, `claims`, `dpop_jkt`, `params`, `remove`, `login`, `login_script`, `authenticator` (`login = "chromium"` only; see [Passkeys](#passkeys-virtual-webauthn-authenticator)) |
 | `token` | any grant | `grant_type` (`authorization_code`, `refresh_token`, `client_credentials`, `password`, `token_exchange`, `jwt_bearer`, `saml2_bearer`, `device_code`, or any URI), grant parameters, `assertion_claims`, `validate_access_token`, `headers`, `params`, `remove` |
 | `device` | RFC 8628 with polling | `scope`, `poll`, `login`, `login_script` (`{{ session.user_code }}` is available) |
 | `introspect` | RFC 7662, JWT responses per RFC 9701 | `token`, `token_type_hint`, `jwt_response` |
@@ -144,7 +144,7 @@ checks are reported without failing it.
 |---|---|
 | `system` (default) | Opens the system browser. A loopback listener catches the redirect, including `form_post` and fragment responses. |
 | `chromium` | Headless Chromium runs `login_script` and intercepts the navigation to the redirect URI, so non-loopback redirect URIs work too. Failures save a screenshot to `.grantcentral/screenshots/`. |
-| `http` | Follows redirects with a cookie jar; for test IdPs or SSO sessions that need no form. |
+| `http` | Follows redirects with a cookie jar; for test IdPs or SSO sessions that need no form. It refuses an `authenticator`. |
 | `manual` | Prints the URL and waits for you to paste the redirected URL. |
 
 ### Login scripts
@@ -163,6 +163,36 @@ checks are reported without failing it.
 | `fail_if = "<selector>"` | from here on, stops the login with an error as soon as the selector appears, instead of waiting for the redirect until the step's `timeout` |
 
 Put `fail_if` after the action that submits the form, with the login page's error element, so a wrong password fails in a second whatever status code the page has. Several can be given, one per action, for logins with more than one page.
+
+### Passkeys: virtual WebAuthn authenticator
+
+An `authenticator` table on an `authorize` step attaches a Chrome DevTools Protocol virtual authenticator (`WebAuthn.enable`, `WebAuthn.addVirtualAuthenticator`, `WebAuthn.addCredential`) to the browser before it navigates, so a login page can register and use passkeys without hardware. It needs `login = "chromium"`; the `http`, `system` and `manual` drivers refuse the step. Without the table nothing changes. The browser builds `clientDataJSON` with the page's real origin; the feature does not fake origins, and a relying party id must be a domain name such as `localhost`, not an IP address.
+
+```toml
+[[steps]]
+id = "register"
+type = "authorize"
+login = "chromium"
+login_script = [ ... ]
+[steps.authenticator]                 # every key is optional; these are the defaults
+protocol = "ctap2"                    # ctap2 | u2f
+transport = "internal"                # internal | usb | nfc | ble | hybrid
+has_resident_key = true
+has_user_verification = true
+is_user_verified = true               # false: answers without user verification
+automatic_presence_simulation = true
+credentials = [                       # preloaded; at most 16
+  { id = "{{ secrets.passkey_credential_id }}", rp_id = "{{ vars.rp_id }}", private_key = "{{ secrets.passkey_private_key }}", user_handle = "{{ vars.passkey_user_handle }}", sign_count = 0, resident = true },
+]
+```
+
+`id`, `private_key` (PKCS#8 ECDSA P-256) and `user_handle` (at most 64 bytes) are base64url. `private_key` is a secret: keep it in `secrets`, and whatever else you put there is added to the report's redactions anyway. An unknown key in the table is an error.
+
+The step result has `authenticator.credentials`, the credentials the authenticator holds when the step ends (`WebAuthn.getCredentials`): `id`, `rp_id`, `user_handle`, `sign_count`, `resident`, never the private key. Assertions see it at the top level, for example `authenticator.credentials[0].sign_count == 2`. Chromium counts a registration as the first use, so a fresh passkey has `sign_count == 1`.
+
+Each step launches its own browser, so the authenticator is removed when the step ends. To let one step register a passkey and a later one use it, the credentials (with their keys, which never appear in the report) are carried over to the next `authorize` step of the flow that has an `authenticator`; credentials in that step's own `credentials` replace carried ones with the same `id`, which is how a sign count is pinned or a stale credential is replayed.
+
+Test authenticators allow what real ones do not: `is_user_verified = false` while `has_user_verification = true` makes the authenticator answer without verification, and a preloaded `sign_count` simulates a cloned authenticator.
 
 ### Continuing a browser session over HTTP
 
@@ -441,6 +471,7 @@ OpenID provider. "it" refers to `crates/core/tests/grants.rs`.
 | RFC 9207 Issuer identification | `iss` checks, including the ID-token exemption | e2e 03, 12 |
 | RFC 9278 JWK thumbprint URI | `grantcentral jwk generate` and `jwk inspect` | unit |
 | RFC 9396 RAR | `authorization_details` on authorize, PAR, token and device requests | e2e 05 |
+| WebAuthn (passkey logins) | virtual authenticator on `authorize` steps (`login = chromium`) via the CDP `WebAuthn` domain; no WebAuthn protocol logic in GrantCentral | it `webauthn.rs` (needs `CHROME`) |
 | RFC 9449 DPoP | proofs with `ath`; server nonces at the AS and RS (with a fresh client assertion on retry); `dpop_jkt`; `cnf.jkt` checks | e2e 04, it |
 | RFC 9470 Step-up | `insufficient_user_authentication` exposed as `step_up.acr_values` and `step_up.max_age` | e2e 13 |
 | RFC 9700 Security BCP | `audit` checks plus negative tests: PKCE enforcement, code reuse, refresh rotation, redirect URI matching | e2e 01, 03, 09 |

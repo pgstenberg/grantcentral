@@ -28,14 +28,14 @@ credentials = [                       # optional: preloaded credentials (WebAuth
 
 **Blocked by:** None
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] Spike: chromiumoxide 0.9's generated CDP types include the `WebAuthn` domain (`chromiumoxide_cdp::cdp::browser_protocol::web_authn`); check that headless Chromium in the image honours it (not verified).
-- [ ] Model: `authenticator` table on `authorize` with `deny_unknown_fields`, defaults as above, size caps on `credentials`.
-- [ ] `login.rs` / `chromium::drive_page`: enable the domain and add the authenticator (and credentials) before navigation; remove it at the end of the session.
-- [ ] Step result: the credentials list without private keys.
-- [ ] Redaction of `private_key`.
-- [ ] Tests: model parsing; an e2e or integration test against a small local WebAuthn page (registration then assertion) if the e2e setup allows; otherwise a unit test of the CDP command sequence.
-- [ ] `docs/reference.md`: the table, the credential output, that only `chromium` supports it.
+- [x] Spike: chromiumoxide 0.9's generated CDP types include the `WebAuthn` domain (`chromiumoxide_cdp::cdp::browser_protocol::web_authn`); check that headless Chromium in the image honours it (not verified).
+- [x] Model: `authenticator` table on `authorize` with `deny_unknown_fields`, defaults as above, size caps on `credentials`.
+- [x] `login.rs` / `chromium::drive_page`: enable the domain and add the authenticator (and credentials) before navigation; remove it at the end of the session.
+- [x] Step result: the credentials list without private keys.
+- [x] Redaction of `private_key`.
+- [x] Tests: model parsing; an e2e or integration test against a small local WebAuthn page (registration then assertion) if the e2e setup allows; otherwise a unit test of the CDP command sequence.
+- [x] `docs/reference.md`: the table, the credential output, that only `chromium` supports it.
 
 Raised by AIProbe (ticket 109): passkey playbooks (user verification not enforced, cloned-authenticator counter, relying-party id and origin checks, credential bound to another user).
