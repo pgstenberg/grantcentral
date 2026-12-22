@@ -162,6 +162,129 @@ pub async fn authorization_response(
         .map_err(|_| anyhow!("timed out after {}s waiting for the authorization response", timeout.as_secs()))?
 }
 
+/// Where a user agent ended up: for `browse` steps.
+#[derive(Debug, Clone)]
+pub struct PageState {
+    pub url: String,
+    pub title: String,
+    /// HTTP status of the last response (the `http` driver only).
+    pub status: Option<u16>,
+    pub html: String,
+}
+
+/// A `browse` step: open `url`, run the script, describe the page it stopped on.
+pub async fn browse(
+    run: &mut Run<'_>,
+    mode: LoginMode,
+    url: &str,
+    script: &[BrowserAction],
+    timeout: Duration,
+) -> Result<serde_json::Value> {
+    let page = match mode {
+        LoginMode::Chromium => chromium::browse(run, url, script, timeout).await?,
+        LoginMode::Http => {
+            if !script.is_empty() {
+                bail!("a login_script needs login = \"chromium\"");
+            }
+            tokio::time::timeout(timeout, http_browse(run, url)).await.map_err(|_| anyhow!("timed out after {}s", timeout.as_secs()))??
+        }
+        LoginMode::System | LoginMode::Manual => bail!("browse supports login = \"chromium\" or \"http\""),
+    };
+    Ok(serde_json::json!({
+        "url": page.url,
+        "title": page.title,
+        "status": page.status,
+        "text": text_excerpt(&page.html),
+        "forms": parse_forms(&page.html, &page.url),
+    }))
+}
+
+/// Follows redirects with the flow's cookies (recorded in the report like any request).
+async fn http_browse(run: &mut Run<'_>, start: &str) -> Result<PageState> {
+    let mut url = start.to_string();
+    for _ in 0..30 {
+        let mut req = crate::http::Req::get(&url);
+        req.cookies = true;
+        let resp = run.http.send(&req).await?;
+        if let Some(loc) = resp.header("location").filter(|_| (300..400).contains(&resp.status)) {
+            url = url::Url::parse(&url)?.join(loc)?.to_string();
+            continue;
+        }
+        let title = between(&resp.body, "<title", "</title>")
+            .map(|t| html_unescape(t.split_once('>').map_or(t, |(_, r)| r).trim()))
+            .unwrap_or_default();
+        return Ok(PageState { url, title, status: Some(resp.status), html: resp.body });
+    }
+    bail!("more than 30 redirects")
+}
+
+fn between<'a>(html: &'a str, open: &str, close: &str) -> Option<&'a str> {
+    let lower = html.to_ascii_lowercase();
+    let s = lower.find(open)?;
+    let e = s + lower[s..].find(close)?;
+    Some(&html[s + open.len()..e])
+}
+
+/// The page's forms: `action` (absolute), `method`, `id` and `fields` (name to value) from
+/// inputs, textareas and selects (the selected or first option), so a flow can resubmit a form
+/// with changed or missing fields through a `request` step.
+pub fn parse_forms(html: &str, base: &str) -> serde_json::Value {
+    let lower = html.to_ascii_lowercase();
+    let base_url = url::Url::parse(base).ok();
+    let mut forms = vec![];
+    let mut from = 0;
+    while let Some(i) = lower[from..].find("<form") {
+        let start = from + i;
+        let Some(tag_end) = lower[start..].find('>').map(|e| start + e) else { break };
+        let end = lower[tag_end..].find("</form").map_or(html.len(), |e| tag_end + e);
+        let tag = &html[start..tag_end];
+        let action = html_unescape(attr(tag, "action").unwrap_or(""));
+        let action = match &base_url {
+            Some(b) => b.join(&action).map(|u| u.to_string()).unwrap_or(action),
+            None => action,
+        };
+        let method = attr(tag, "method").unwrap_or("get").to_ascii_lowercase();
+        let body = &html[tag_end..end];
+        let body_lower = &lower[tag_end..end];
+        let mut fields = serde_json::Map::new();
+        for kind in ["<input", "<textarea", "<select"] {
+            let mut at = 0;
+            while let Some(j) = body_lower[at..].find(kind) {
+                let s = at + j;
+                let Some(e) = body_lower[s..].find('>').map(|e| s + e) else { break };
+                let t = &body[s..e];
+                at = e;
+                let Some(name) = attr(t, "name") else { continue };
+                let value = match kind {
+                    "<textarea" => body_lower[e..].find("</textarea").map(|k| html_unescape(&body[e + 1..e + k])).unwrap_or_default(),
+                    "<select" => {
+                        let inner_end = body_lower[e..].find("</select").map_or(body.len(), |k| e + k);
+                        let inner = &body[e..inner_end];
+                        let inner_lower = &body_lower[e..inner_end];
+                        let pick = inner_lower
+                            .find("selected")
+                            .and_then(|k| inner_lower[..k].rfind("<option"))
+                            .or_else(|| inner_lower.find("<option"));
+                        pick.and_then(|k| inner[k..].find('>').map(|g| &inner[k..k + g]))
+                            .and_then(|o| attr(o, "value"))
+                            .map(html_unescape)
+                            .unwrap_or_default()
+                    }
+                    _ => html_unescape(attr(t, "value").unwrap_or("")),
+                };
+                fields.insert(html_unescape(name), value.into());
+            }
+        }
+        let mut form = serde_json::json!({ "action": action, "method": method, "fields": fields });
+        if let Some(id) = attr(tag, "id") {
+            form["id"] = html_unescape(id).into();
+        }
+        forms.push(form);
+        from = end.max(tag_end);
+    }
+    serde_json::Value::Array(forms)
+}
+
 /// Sends the user to a page where nothing comes back (device verification).
 pub async fn visit(run: &mut Run<'_>, mode: LoginMode, url: &str, script: &[BrowserAction], timeout: Duration) -> Result<()> {
     match mode {
@@ -197,6 +320,14 @@ async fn http_follow(run: &mut Run<'_>, start: &str, redirect: &str) -> Result<C
         }
         let resp = client.get(&url).send().await.with_context(|| format!("GET {url}"))?;
         let status = resp.status().as_u16();
+        // The login keeps its own cookie store; the flow's jar gets a copy for later `request` steps.
+        if let Ok(u) = url::Url::parse(&url) {
+            for v in resp.headers().get_all("set-cookie") {
+                if let Ok(v) = v.to_str() {
+                    run.http.jar().add_cookie_str(v, &u);
+                }
+            }
+        }
         run.log(format!("User agent: GET {} -> {status}", url.split('?').next().unwrap_or(&url)));
         if let Some(loc) = resp.headers().get("location").filter(|_| (300..400).contains(&status)) {
             url = url::Url::parse(&url)?.join(loc.to_str()?)?.to_string();
@@ -321,7 +452,7 @@ fn html_unescape(s: &str) -> String {
 
 #[cfg(feature = "chromium")]
 mod chromium {
-    use super::{Callback, matches_redirect, parse_callback};
+    use super::{Callback, PageState, matches_redirect, parse_callback};
     use crate::engine::Run;
     use crate::model::BrowserAction;
     use anyhow::{Context, Result, anyhow, bail};
@@ -345,6 +476,23 @@ mod chromium {
         script: &[BrowserAction],
         timeout: Duration,
     ) -> Result<Option<Callback>> {
+        drive_full(run, url, redirect, script, timeout, false).await.map(|(cb, _)| cb)
+    }
+
+    /// Opens `url`, runs the script and returns where the browser ended up.
+    pub async fn browse(run: &mut Run<'_>, url: &str, script: &[BrowserAction], timeout: Duration) -> Result<PageState> {
+        let (_, page) = drive_full(run, url, None, script, timeout, true).await?;
+        page.ok_or_else(|| anyhow!("no page state"))
+    }
+
+    async fn drive_full(
+        run: &mut Run<'_>,
+        url: &str,
+        redirect: Option<&str>,
+        script: &[BrowserAction],
+        timeout: Duration,
+        capture: bool,
+    ) -> Result<(Option<Callback>, Option<PageState>)> {
         let profile = std::env::temp_dir().join(format!("grantcentral-chrome-{}", crate::random_b64(8)));
         let mut b = BrowserConfig::builder().user_data_dir(&profile).window_size(1280, 900);
         if run.opts.chrome.headful {
@@ -363,7 +511,26 @@ mod chromium {
         let (mut browser, mut handler) = Browser::launch(config).await.context("launching Chromium")?;
         let pump = tokio::spawn(async move { while handler.next().await.is_some() {} });
         run.log("Launched headless Chromium");
-        let result = drive_page(run, &browser, url, redirect, script, timeout).await;
+        let result = match browser.new_page("about:blank").await {
+            Ok(page) => {
+                let r = drive_page(run, &page, url, redirect, script, timeout).await;
+                // Whatever happened, the cookies the user agent got are the flow's (see `Http::jar`).
+                record_cookies(run, &page).await;
+                match r {
+                    Ok(cb) if capture => {
+                        let state = PageState {
+                            url: page.url().await.ok().flatten().unwrap_or_default(),
+                            title: page.get_title().await.ok().flatten().unwrap_or_default(),
+                            status: None,
+                            html: page.content().await.unwrap_or_default(),
+                        };
+                        Ok((cb, Some(state)))
+                    }
+                    r => r.map(|cb| (cb, None)),
+                }
+            }
+            Err(e) => Err(e.into()),
+        };
         let _ = browser.close().await;
         let _ = browser.wait().await;
         pump.abort();
@@ -371,15 +538,32 @@ mod chromium {
         result
     }
 
+    /// Copies every cookie the browser holds (all hosts, not only the current page's) into the jar.
+    async fn record_cookies(run: &Run<'_>, page: &Page) {
+        use chromiumoxide::cdp::browser_protocol::storage::GetCookiesParams;
+        let Ok(r) = page.execute(GetCookiesParams::default()).await else { return };
+        for c in &r.result.cookies {
+            let host = c.domain.trim_start_matches('.');
+            let Ok(u) = url::Url::parse(&format!("{}://{host}{}", if c.secure { "https" } else { "http" }, c.path)) else { continue };
+            let mut cookie = format!("{}={}; Path={}", c.name, c.value, c.path);
+            if c.domain.starts_with('.') {
+                cookie.push_str(&format!("; Domain={host}"));
+            }
+            if c.secure {
+                cookie.push_str("; Secure");
+            }
+            run.http.jar().add_cookie_str(&cookie, &u);
+        }
+    }
+
     async fn drive_page(
         run: &mut Run<'_>,
-        browser: &Browser,
+        page: &Page,
         url: &str,
         redirect: Option<&str>,
         script: &[BrowserAction],
         timeout: Duration,
     ) -> Result<Option<Callback>> {
-        let page = browser.new_page("about:blank").await?;
         let (tx, mut rx) = oneshot::channel::<Result<Callback>>();
         if let Some(redirect) = redirect {
             let base = redirect.split(['?', '#']).next().unwrap_or(redirect);
@@ -424,44 +608,61 @@ mod chromium {
         }
 
         let deadline = Instant::now() + timeout;
+        // `fail_if` selectors the script has reached; watched until the login ends.
+        let mut watches = Vec::new();
         let script_result = tokio::select! {
             cb = &mut rx => return cb.map_err(|_| anyhow!("interceptor stopped"))?.map(Some),
-            r = run_script(run, &page, url, script) => r,
+            r = run_script(run, page, url, script, &mut watches) => r,
         };
         if redirect.is_none() {
-            // Give the last submission a moment to land.
-            tokio::time::sleep(Duration::from_secs(2)).await;
-            return script_result.map(|_| None);
+            // Give the last submission a moment to land, and see whether it failed.
+            return match script_result {
+                Ok(()) => watch(page, &watches, Duration::from_secs(2)).await.map(|_| None),
+                Err(e) => Err(e),
+            };
         }
-        let wait = if script_result.is_ok() { deadline.saturating_duration_since(Instant::now()) } else { Duration::from_secs(3) };
-        match tokio::time::timeout(wait, rx).await {
-            Ok(Ok(cb)) => cb.map(Some),
-            _ => {
-                let here = page.url().await.ok().flatten().unwrap_or_default();
-                let title = page.get_title().await.ok().flatten().unwrap_or_default();
-                let shot = screenshot(run, &page).await;
-                let why = match script_result {
-                    Err(e) => format!("{e:#}"),
-                    Ok(()) => "the login script finished but the redirect URI was not reached".into(),
-                };
-                bail!("{why}; browser is at {here} ({title}){shot}")
+        let outcome = match script_result {
+            Ok(()) => {
+                let wait = deadline.saturating_duration_since(Instant::now());
+                tokio::select! {
+                    cb = &mut rx => match cb {
+                        Ok(cb) => return cb.map(Some),
+                        Err(_) => Ok(()),
+                    },
+                    w = watch(page, &watches, wait) => w,
+                }
             }
-        }
+            Err(e) => match tokio::time::timeout(Duration::from_secs(3), &mut rx).await {
+                Ok(Ok(cb)) => return cb.map(Some),
+                _ => Err(e),
+            },
+        };
+        let here = page.url().await.ok().flatten().unwrap_or_default();
+        let title = page.get_title().await.ok().flatten().unwrap_or_default();
+        let shot = screenshot(run, page).await;
+        let why = match outcome {
+            Err(e) => format!("{e:#}"),
+            Ok(()) => "the login script finished but the redirect URI was not reached".into(),
+        };
+        bail!("{why}; browser is at {here} ({title}){shot}")
     }
 
-    async fn run_script(run: &mut Run<'_>, page: &Page, url: &str, script: &[BrowserAction]) -> Result<()> {
+    async fn run_script(run: &mut Run<'_>, page: &Page, url: &str, script: &[BrowserAction], watches: &mut Vec<String>) -> Result<()> {
         page.goto(url).await.with_context(|| format!("navigating to {url}"))?;
         let mut last: Option<Element> = None;
         for (i, a) in script.iter().enumerate() {
             let ctx = run.ctx();
             let r = |s: &Option<String>| -> Result<Option<String>> { s.as_ref().map(|s| run.tpl.render(s, &ctx)).transpose() };
             let (fill, value, click, wait, press) = (r(&a.fill)?, r(&a.value)?, r(&a.click)?, r(&a.wait)?, r(&a.press)?);
+            if let Some(sel) = r(&a.fail_if)? {
+                watches.push(sel);
+            }
             if let Some(ms) = a.sleep_ms {
                 tokio::time::sleep(Duration::from_millis(ms)).await;
             }
             let wait_for = Duration::from_secs(a.timeout.unwrap_or(if a.optional { 3 } else { 10 }));
             if let Some(sel) = fill.as_ref().or(click.as_ref()).or(wait.as_ref()) {
-                match find(page, sel, wait_for).await {
+                match find(page, sel, wait_for, watches).await? {
                     Some(el) => {
                         if fill.is_some() {
                             el.click().await?;
@@ -489,17 +690,41 @@ mod chromium {
         Ok(())
     }
 
-    async fn find(page: &Page, sel: &str, timeout: Duration) -> Option<Element> {
+    /// Waits for `sel`; fails early if a `fail_if` selector appears first.
+    async fn find(page: &Page, sel: &str, timeout: Duration, watches: &[String]) -> Result<Option<Element>> {
         let deadline = Instant::now() + timeout;
         loop {
             if let Ok(e) = page.find_element(sel).await {
-                return Some(e);
+                return Ok(Some(e));
             }
+            failed(page, watches).await?;
             if Instant::now() >= deadline {
-                return None;
+                return Ok(None);
             }
             tokio::time::sleep(Duration::from_millis(250)).await;
         }
+    }
+
+    /// Watches the `fail_if` selectors for `max`: an error as soon as one appears.
+    async fn watch(page: &Page, watches: &[String], max: Duration) -> Result<()> {
+        let deadline = Instant::now() + max;
+        loop {
+            failed(page, watches).await?;
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return Ok(());
+            }
+            tokio::time::sleep(left.min(Duration::from_millis(250))).await;
+        }
+    }
+
+    async fn failed(page: &Page, watches: &[String]) -> Result<()> {
+        for sel in watches {
+            if page.find_element(sel.as_str()).await.is_ok() {
+                bail!("login failed: `{sel}` appeared (fail_if)");
+            }
+        }
+        Ok(())
     }
 
     async fn screenshot(run: &Run<'_>, page: &Page) -> String {
@@ -526,6 +751,10 @@ mod chromium {
     pub async fn drive(_: &mut Run<'_>, _: &str, _: Option<&str>, _: &[BrowserAction], _: Duration) -> Result<Option<Callback>> {
         bail!("this build has no Chromium support (enable the `chromium` feature)")
     }
+
+    pub async fn browse(_: &mut Run<'_>, _: &str, _: &[BrowserAction], _: Duration) -> Result<super::PageState> {
+        bail!("this build has no Chromium support (enable the `chromium` feature)")
+    }
 }
 
 #[cfg(test)]
@@ -541,6 +770,23 @@ mod tests {
         assert!(matches_redirect("http://127.0.0.1:8765/cb?code=1", "http://127.0.0.1:8765/cb"));
         assert!(!matches_redirect("http://127.0.0.1:8765/cb2", "http://127.0.0.1:8765/cb"));
         assert!(is_loopback("http://localhost/cb") && is_loopback("http://[::1]:3/x") && !is_loopback("https://127.0.0.1/cb"));
+    }
+
+    #[test]
+    fn parses_forms_for_resubmission() {
+        let html = r#"<html><form id="kc-otp" action="/login-actions/authenticate?session_code=a&amp;execution=b" method="POST">
+            <input type="hidden" name="tab_id" value="t1"><input name="otp" type="text">
+            <textarea name="note">hi &amp; bye</textarea>
+            <select name="device"><option value="a">A</option><option value="b" selected>B</option></select>
+            <input type="submit" value="Go"></form>
+            <form action="https://other.example/x"><input name="q" value="1"></form></html>"#;
+        let forms = parse_forms(html, "https://idp.example/realms/r/login");
+        assert_eq!(forms[0]["action"], "https://idp.example/login-actions/authenticate?session_code=a&execution=b");
+        assert_eq!(forms[0]["method"], "post");
+        assert_eq!(forms[0]["id"], "kc-otp");
+        assert_eq!(forms[0]["fields"], serde_json::json!({ "tab_id": "t1", "otp": "", "note": "hi & bye", "device": "b" }));
+        assert_eq!(forms[1]["method"], "get");
+        assert_eq!(forms[1]["fields"]["q"], "1");
     }
 
     #[test]

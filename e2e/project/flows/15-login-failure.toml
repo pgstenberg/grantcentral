@@ -1,0 +1,25 @@
+name = "A failed login stops at fail_if instead of waiting for the redirect"
+tags = ["chromium"]
+
+[client]
+client_id = "gc-public"
+redirect_uri = "http://127.0.0.1/callback"
+scope = "openid"
+
+[[steps]]
+type = "discover"
+
+[[steps]]
+name = "a wrong password fails the login at once"
+type = "authorize"
+login = "chromium"
+login_script = [
+  { fill = "#username", value = "bob" },
+  { fill = "#password", value = "not-the-password" },
+  { click = "#submit" },
+  { fail_if = "#error" },
+]
+# Without fail_if the step would wait out this timeout; the server answers 200, so no status tells.
+timeout = 60
+expect = "error"
+assert = ["'login failed: `#error` appeared' in error"]

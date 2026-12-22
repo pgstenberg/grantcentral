@@ -266,22 +266,27 @@ fn parse_vars(vars: &[String]) -> Result<std::collections::BTreeMap<String, Valu
         .collect()
 }
 
-/// Maps command-line flow paths (relative to the cwd or the project) to project-relative paths.
-fn select_flows(project: &Project, args: &[PathBuf], (tags, skip): (&[String], &[String])) -> Result<Vec<String>> {
+/// One entry of a run selection, relative to the project root.
+pub(crate) enum Pick {
+    File(String),
+    /// A folder; "" is the whole project.
+    Dir(String),
+}
+
+/// The flows a run covers: the picked files and folders (everything when none), then the tag
+/// filters. `grantcentral run` and the web UI's batch runs both select through this.
+pub(crate) fn select_flows(project: &Project, picks: &[Pick], (tags, skip): (&[String], &[String])) -> Result<Vec<String>> {
     let all = project.flows();
     let mut chosen = vec![];
-    if args.is_empty() {
+    if picks.is_empty() {
         chosen = all;
     } else {
-        for a in args {
-            let abs = std::fs::canonicalize(a).or_else(|_| std::fs::canonicalize(project.root.join(a)));
-            let Ok(abs) = abs else { bail!("no such flow: {}", a.display()) };
-            if abs.is_dir() {
-                let prefix = abs.strip_prefix(&project.root).unwrap_or(&abs).to_string_lossy().replace('\\', "/");
-                chosen.extend(all.iter().filter(|f| f.starts_with(&format!("{prefix}/")) || prefix.is_empty()).cloned());
-            } else {
-                let rel = abs.strip_prefix(&project.root).with_context(|| format!("{} is outside the project", a.display()))?;
-                chosen.push(rel.to_string_lossy().replace('\\', "/"));
+        for p in picks {
+            match p {
+                Pick::Dir(prefix) => {
+                    chosen.extend(all.iter().filter(|f| prefix.is_empty() || f.starts_with(&format!("{prefix}/"))).cloned())
+                }
+                Pick::File(f) => chosen.push(f.clone()),
             }
         }
     }
@@ -298,6 +303,22 @@ fn select_flows(project: &Project, args: &[PathBuf], (tags, skip): (&[String], &
     Ok(chosen)
 }
 
+/// Maps command-line flow paths (relative to the cwd or the project) to project-relative picks.
+fn picks_from_args(project: &Project, args: &[PathBuf]) -> Result<Vec<Pick>> {
+    args.iter()
+        .map(|a| {
+            let abs = std::fs::canonicalize(a).or_else(|_| std::fs::canonicalize(project.root.join(a)));
+            let Ok(abs) = abs else { bail!("no such flow: {}", a.display()) };
+            if abs.is_dir() {
+                Ok(Pick::Dir(abs.strip_prefix(&project.root).unwrap_or(&abs).to_string_lossy().replace('\\', "/")))
+            } else {
+                let rel = abs.strip_prefix(&project.root).with_context(|| format!("{} is outside the project", a.display()))?;
+                Ok(Pick::File(rel.to_string_lossy().replace('\\', "/")))
+            }
+        })
+        .collect()
+}
+
 async fn run(
     project: &Project,
     flows: &[PathBuf],
@@ -307,7 +328,7 @@ async fn run(
     json: Option<PathBuf>,
     verbose: bool,
 ) -> Result<ExitCode> {
-    let flows = select_flows(project, flows, tags)?;
+    let flows = select_flows(project, &picks_from_args(project, flows)?, tags)?;
     let mut reports = vec![];
     for flow in flows {
         let mut h = grantcentral_core::start_run(project.clone(), flow, opts.clone());
@@ -416,7 +437,7 @@ fn junit_xml(reports: &[RunReport]) -> Result<String> {
                 status.set_message(f.clone());
                 let mut detail = String::new();
                 for c in s.checks.iter().filter(|c| !c.passed) {
-                    detail.push_str(&format!("check {}: {} {}\n", c.name, c.detail, c.spec.as_deref().unwrap_or("")));
+                    detail.push_str(&format!("check {} [{}]: {} {}\n", c.name, c.id, c.detail, c.spec.as_deref().unwrap_or("")));
                 }
                 for a in s.assertions.iter().filter(|a| !a.passed) {
                     detail.push_str(&format!("assert {} {}\n", a.expr, a.message.as_deref().unwrap_or("")));

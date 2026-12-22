@@ -261,6 +261,10 @@ pub enum StepKind {
     ValidateJwt(ValidateJwtStep),
     /// Sleep, e.g. to let a token expire.
     Wait(WaitStep),
+    /// Open a page in the user agent and run a login script, without expecting a redirect back.
+    /// The result has the final `url`, `title`, `text` and the page's `forms`; the user agent's
+    /// cookies are kept for later `request` steps with `cookies = true`.
+    Browse(BrowseStep),
 }
 
 impl StepKind {
@@ -280,6 +284,7 @@ impl StepKind {
             StepKind::Request(_) => "request",
             StepKind::ValidateJwt(_) => "validate_jwt",
             StepKind::Wait(_) => "wait",
+            StepKind::Browse(_) => "browse",
         }
     }
 }
@@ -401,6 +406,10 @@ pub struct BrowserAction {
     pub optional: bool,
     /// Seconds to wait for the selector (default 10, 3 when optional).
     pub timeout: Option<u64>,
+    /// CSS selector that means the login failed, e.g. the login page's error message. From this
+    /// action on, the login stops with an error as soon as it appears instead of waiting for the
+    /// redirect until the timeout. Put it after the action that submits the form.
+    pub fail_if: Option<String>,
 }
 
 /// Request parameters: extra values are added, existing ones replaced.
@@ -486,6 +495,9 @@ pub struct TokenStep {
     pub assertion_claims: Option<Value>,
     pub authorization_details: Option<Value>,
     pub device_code: Option<String>,
+    /// Extra request headers, for example one a reverse proxy would normally set.
+    #[serde(default)]
+    pub headers: BTreeMap<String, String>,
     #[serde(default)]
     pub params: Params,
     #[serde(default)]
@@ -509,6 +521,18 @@ pub struct DeviceStep {
     /// Run on `verification_uri_complete`; `{{ session.user_code }}` is available.
     #[serde(default)]
     pub login_script: Vec<BrowserAction>,
+    pub timeout: Option<u64>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct BrowseStep {
+    pub url: String,
+    /// `chromium` (default) or `http` (follows redirects, no script).
+    pub login: Option<LoginMode>,
+    #[serde(default)]
+    pub login_script: Vec<BrowserAction>,
+    /// Seconds (default 60).
     pub timeout: Option<u64>,
 }
 
@@ -571,6 +595,11 @@ pub struct RequestStep {
     pub form: Option<BTreeMap<String, String>>,
     pub auth: Option<ResourceAuth>,
     pub access_token: Option<String>,
+    /// Send the cookies the flow's user agent holds for this URL (from earlier logins and
+    /// `browse` steps, and earlier `request` steps with `cookies = true`), and keep the ones
+    /// the response sets. Use with `auth = "none"` to continue a browser session over HTTP.
+    #[serde(default)]
+    pub cookies: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

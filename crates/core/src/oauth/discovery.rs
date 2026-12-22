@@ -56,13 +56,34 @@ pub async fn discover(run: &mut Run<'_>, s: &DiscoverStep) -> Result<Output> {
     let meta = resp.json().unwrap();
 
     let got = meta["issuer"].as_str().unwrap_or("");
-    run.check("issuer matches", got == issuer, Error, format!("expected {issuer}, got {got:?}"), Some("RFC 8414 §3.3"));
+    run.check(
+        "discovery.issuer.matches",
+        "issuer matches",
+        got == issuer,
+        Error,
+        format!("expected {issuer}, got {got:?}"),
+        Some("RFC 8414 §3.3"),
+    );
     if let Ok(u) = url::Url::parse(got) {
-        run.check("issuer has no query or fragment", u.query().is_none() && u.fragment().is_none(), Error, "", Some("RFC 8414 §2"));
+        run.check(
+            "discovery.issuer.form",
+            "issuer has no query or fragment",
+            u.query().is_none() && u.fragment().is_none(),
+            Error,
+            "",
+            Some("RFC 8414 §2"),
+        );
     }
-    run.check("response_types_supported present", meta["response_types_supported"].is_array(), Warning, "", Some("RFC 8414 §2"));
+    run.check(
+        "discovery.response_types_supported.present",
+        "response_types_supported present",
+        meta["response_types_supported"].is_array(),
+        Warning,
+        "",
+        Some("RFC 8414 §2"),
+    );
     for ep in ["authorization_endpoint", "token_endpoint"] {
-        run.check(format!("{ep} present"), meta[ep].is_string(), Warning, "", Some("RFC 8414 §2"));
+        run.check(format!("discovery.{ep}.present"), format!("{ep} present"), meta[ep].is_string(), Warning, "", Some("RFC 8414 §2"));
     }
     let mut insecure = vec![];
     for (k, v) in meta.as_object().unwrap() {
@@ -75,10 +96,24 @@ pub async fn discover(run: &mut Run<'_>, s: &DiscoverStep) -> Result<Output> {
             insecure.push(k.clone());
         }
     }
-    run.check("endpoints use TLS", insecure.is_empty(), Error, insecure.join(", "), Some("RFC 6749 §3.1, §3.2; RFC 8414 §2"));
+    run.check(
+        "discovery.tls",
+        "endpoints use TLS",
+        insecure.is_empty(),
+        Error,
+        insecure.join(", "),
+        Some("RFC 6749 §3.1, §3.2; RFC 8414 §2"),
+    );
     if let Some(sm) = meta["signed_metadata"].as_str() {
         let iss_ok = crate::jose::decode(sm).map(|(_, c)| c["iss"].as_str() == Some(&issuer)).unwrap_or(false);
-        run.check("signed_metadata iss matches (signature not verified)", iss_ok, Warning, "", Some("RFC 8414 §2.1"));
+        run.check(
+            "discovery.signed_metadata.iss",
+            "signed_metadata iss matches (signature not verified)",
+            iss_ok,
+            Warning,
+            "",
+            Some("RFC 8414 §2.1"),
+        );
     }
 
     run.session.issuer = Some(issuer);
@@ -88,11 +123,18 @@ pub async fn discover(run: &mut Run<'_>, s: &DiscoverStep) -> Result<Output> {
     if let Some(jwks_uri) = meta["jwks_uri"].as_str() {
         let jr = run.http.send(&Req::get(jwks_uri)).await?;
         let jwks = jr.json().filter(|j| j["keys"].is_array());
-        run.check("JWKS has a keys array", jwks.is_some(), Error, format!("HTTP {}", jr.status), Some("RFC 7517 §5"));
+        run.check(
+            "discovery.jwks.keys",
+            "JWKS has a keys array",
+            jwks.is_some(),
+            Error,
+            format!("HTTP {}", jr.status),
+            Some("RFC 7517 §5"),
+        );
         doc["jwks"] = jwks.clone().unwrap_or(Value::Null);
         run.session.jwks = jwks;
     } else {
-        run.check("jwks_uri present", false, Info, "signatures cannot be verified", Some("RFC 8414 §2"));
+        run.check("discovery.jwks_uri.present", "jwks_uri present", false, Info, "signatures cannot be verified", Some("RFC 8414 §2"));
     }
     Ok(Output::ok(doc))
 }
@@ -109,10 +151,24 @@ pub async fn discover_resource(run: &mut Run<'_>, s: &DiscoverResourceStep) -> R
         return Ok(Output { doc, error: Some(format!("no protected resource metadata at {url} (HTTP {})", resp.status)) });
     };
     let got = meta["resource"].as_str().unwrap_or("");
-    run.check("resource matches", got == s.resource, Error, format!("expected {}, got {got:?}", s.resource), Some("RFC 9728 §3.3"));
+    run.check(
+        "resource_metadata.resource.matches",
+        "resource matches",
+        got == s.resource,
+        Error,
+        format!("expected {}, got {got:?}", s.resource),
+        Some("RFC 9728 §3.3"),
+    );
     if let Ok(iss) = run.issuer() {
         let listed = meta["authorization_servers"].as_array().is_some_and(|a| a.iter().any(|x| x.as_str() == Some(&iss)));
-        run.check("authorization_servers lists the issuer", listed, Info, "", Some("RFC 9728 §2"));
+        run.check(
+            "resource_metadata.authorization_servers",
+            "authorization_servers lists the issuer",
+            listed,
+            Info,
+            "",
+            Some("RFC 9728 §2"),
+        );
     }
     run.session.resource_metadata = Some(meta);
     Ok(Output::ok(doc))
