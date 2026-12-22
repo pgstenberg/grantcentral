@@ -28,16 +28,14 @@ credentials = [                       # optional: preloaded credentials (WebAuth
 
 **Blocked by:** None
 
-**Status:** done (merged into feat/aiprobe-support 2026-12-22)
+**Status:** ready-for-agent
 
-- [x] Spike: chromiumoxide 0.9's generated CDP types include the `WebAuthn` domain (`chromiumoxide_cdp::cdp::browser_protocol::web_authn`); check that headless Chromium in the image honours it (not verified).
-- [x] Model: `authenticator` table on `authorize` with `deny_unknown_fields`, defaults as above, size caps on `credentials`.
-- [x] `login.rs` / `chromium::drive_page`: enable the domain and add the authenticator (and credentials) before navigation; remove it at the end of the session.
-- [x] Step result: the credentials list without private keys.
-- [x] Redaction of `private_key`.
-- [x] Tests: model parsing; an e2e or integration test against a small local WebAuthn page (registration then assertion) if the e2e setup allows; otherwise a unit test of the CDP command sequence.
-- [x] `docs/reference.md`: the table, the credential output, that only `chromium` supports it.
+- [ ] Spike: chromiumoxide 0.9's generated CDP types include the `WebAuthn` domain (`chromiumoxide_cdp::cdp::browser_protocol::web_authn`); check that headless Chromium in the image honours it (not verified).
+- [ ] Model: `authenticator` table on `authorize` with `deny_unknown_fields`, defaults as above, size caps on `credentials`.
+- [ ] `login.rs` / `chromium::drive_page`: enable the domain and add the authenticator (and credentials) before navigation; remove it at the end of the session.
+- [ ] Step result: the credentials list without private keys.
+- [ ] Redaction of `private_key`.
+- [ ] Tests: model parsing; an e2e or integration test against a small local WebAuthn page (registration then assertion) if the e2e setup allows; otherwise a unit test of the CDP command sequence.
+- [ ] `docs/reference.md`: the table, the credential output, that only `chromium` supports it.
 
 Raised by AIProbe (ticket 109): passkey playbooks (user verification not enforced, cloned-authenticator counter, relying-party id and origin checks, credential bound to another user).
-
-2026-12-22: as built, each `authorize` step still starts its own browser, so steps do not share a live authenticator. Instead the run keeps the credentials (with their private keys, never reported) and adds them again to the next `authorize` step that has an `authenticator`; a step's own `credentials` replace carried ones with the same `id` (how a sign count is pinned). Chromium counts registration as the first use, so a new passkey reads `sign_count == 1`. Tested against headless Chromium 136; `u2f` and the non-internal transports are untested.

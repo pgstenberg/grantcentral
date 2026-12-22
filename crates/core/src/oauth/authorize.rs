@@ -26,10 +26,6 @@ pub fn code_challenge(method: Pkce, verifier: &str) -> String {
 
 pub async fn authorize(run: &mut Run<'_>, s: &AuthorizeStep) -> Result<Output> {
     let mode = run.opts.login.or(s.login).unwrap_or(LoginMode::System);
-    if let Some(a) = &s.authenticator {
-        // Before any request: a flow that can never honour it should fail at once.
-        login::check_authenticator(a, mode)?;
-    }
     let auth_ep = run.endpoint("authorization_endpoint")?;
     let client_id = run.client_id()?;
 
@@ -174,11 +170,7 @@ pub async fn authorize(run: &mut Run<'_>, s: &AuthorizeStep) -> Result<Output> {
     run.notice("Authorization request:", Some(url.clone()));
 
     let timeout = Duration::from_secs(s.timeout.unwrap_or(300));
-    let cb =
-        login::authorization_response(run, mode, &url, &redirect, listener, &s.login_script, s.authenticator.as_ref(), timeout).await?;
-    if s.authenticator.is_some() {
-        doc["authenticator"] = login::public_credentials(&run.authenticator);
-    }
+    let cb = login::authorization_response(run, mode, &url, &redirect, listener, &s.login_script, timeout).await?;
     doc["callback"] = serde_json::to_value(&cb.params)?;
     doc["callback_url"] = cb.url.clone().into();
     let q = |k: &str| cb.params.get(k).cloned();

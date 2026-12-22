@@ -3,7 +3,7 @@
 //! following, a pasted URL, or headless Chromium for CI.
 
 use crate::engine::Run;
-use crate::model::{Authenticator, AuthenticatorCredential, BrowserAction, LoginMode};
+use crate::model::{BrowserAction, LoginMode};
 use anyhow::{Context, Result, anyhow, bail};
 use axum::extract::State;
 use axum::http::{Method, StatusCode, Uri};
@@ -126,7 +126,6 @@ async fn handle(State(st): State<Arc<ListenerState>>, method: Method, uri: Uri, 
 }
 
 /// Sends the user agent to `url` and waits for the authorization response at `redirect`.
-#[allow(clippy::too_many_arguments)] // each driver needs a different subset
 pub async fn authorization_response(
     run: &mut Run<'_>,
     mode: LoginMode,
@@ -134,12 +133,8 @@ pub async fn authorization_response(
     redirect: &str,
     listener: Option<Loopback>,
     script: &[BrowserAction],
-    authenticator: Option<&Authenticator>,
     timeout: Duration,
 ) -> Result<Callback> {
-    if let Some(a) = authenticator {
-        check_authenticator(a, mode)?;
-    }
     let fut = async {
         match mode {
             LoginMode::System => {
@@ -157,7 +152,7 @@ pub async fn authorization_response(
                 None => pasted(run, "Open the URL, then paste the URL you were redirected to", url).await,
             },
             LoginMode::Http => http_follow(run, url, redirect).await,
-            LoginMode::Chromium => chromium::drive(run, url, Some(redirect), script, authenticator, timeout)
+            LoginMode::Chromium => chromium::drive(run, url, Some(redirect), script, timeout)
                 .await?
                 .ok_or_else(|| anyhow!("Chromium finished without reaching the redirect URI")),
         }
@@ -165,56 +160,6 @@ pub async fn authorization_response(
     tokio::time::timeout(timeout, fut)
         .await
         .map_err(|_| anyhow!("timed out after {}s waiting for the authorization response", timeout.as_secs()))?
-}
-
-/// Most credentials a step may preload; a test authenticator has no use for more.
-pub const MAX_AUTHENTICATOR_CREDENTIALS: usize = 16;
-
-/// Refuses an `authenticator` the chosen driver cannot honour, and malformed credentials,
-/// before any browser starts.
-pub fn check_authenticator(a: &Authenticator, mode: LoginMode) -> Result<()> {
-    if mode != LoginMode::Chromium {
-        bail!("`authenticator` needs login = \"chromium\" (a virtual WebAuthn authenticator lives in the browser)");
-    }
-    if a.credentials.len() > MAX_AUTHENTICATOR_CREDENTIALS {
-        bail!("`authenticator.credentials` has {} entries, at most {MAX_AUTHENTICATOR_CREDENTIALS} are allowed", a.credentials.len());
-    }
-    for (i, c) in a.credentials.iter().enumerate() {
-        let n = i + 1;
-        for (field, v) in [("id", Some(&c.id)), ("private_key", Some(&c.private_key)), ("user_handle", c.user_handle.as_ref())] {
-            if let Some(v) = v {
-                // Do not echo the value: private_key is a secret.
-                decode_b64(v).with_context(|| format!("authenticator.credentials[{n}].{field} is not base64url"))?;
-            }
-        }
-        if c.id.is_empty() || c.rp_id.is_empty() {
-            bail!("authenticator.credentials[{n}] needs `id` and `rp_id`");
-        }
-        if c.user_handle.as_ref().is_some_and(|h| decode_b64(h).is_ok_and(|b| b.len() > 64)) {
-            bail!("authenticator.credentials[{n}].user_handle is longer than 64 bytes");
-        }
-    }
-    Ok(())
-}
-
-/// Decodes base64url, tolerating padding and the standard alphabet (users paste either).
-pub fn decode_b64(s: &str) -> Result<Vec<u8>> {
-    use base64::Engine as _;
-    let t = s.trim().trim_end_matches('=').replace('+', "-").replace('/', "_");
-    Ok(base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(t)?)
-}
-
-/// The credentials of an authenticator as a step result: no private keys.
-pub fn public_credentials(creds: &[AuthenticatorCredential]) -> serde_json::Value {
-    serde_json::json!({
-        "credentials": creds.iter().map(|c| serde_json::json!({
-            "id": c.id,
-            "rp_id": c.rp_id,
-            "user_handle": c.user_handle,
-            "sign_count": c.sign_count,
-            "resident": c.resident,
-        })).collect::<Vec<_>>(),
-    })
 }
 
 /// Where a user agent ended up: for `browse` steps.
@@ -345,7 +290,7 @@ pub async fn visit(run: &mut Run<'_>, mode: LoginMode, url: &str, script: &[Brow
     match mode {
         LoginMode::System => open_browser(run, url),
         LoginMode::Chromium => {
-            chromium::drive(run, url, None, script, None, timeout).await?;
+            chromium::drive(run, url, None, script, timeout).await?;
         }
         LoginMode::Manual | LoginMode::Http => {}
     }
@@ -509,14 +454,13 @@ fn html_unescape(s: &str) -> String {
 mod chromium {
     use super::{Callback, PageState, matches_redirect, parse_callback};
     use crate::engine::Run;
-    use crate::model::{Authenticator, AuthenticatorCredential, AuthenticatorProtocol, AuthenticatorTransport, BrowserAction};
+    use crate::model::BrowserAction;
     use anyhow::{Context, Result, anyhow, bail};
     use base64::Engine as _;
     use chromiumoxide::cdp::browser_protocol::fetch::{
         ContinueRequestParams, EnableParams, EventRequestPaused, FulfillRequestParams, HeaderEntry, RequestPattern, RequestStage,
     };
     use chromiumoxide::cdp::browser_protocol::page::CaptureScreenshotFormat;
-    use chromiumoxide::cdp::browser_protocol::web_authn as wa;
     use chromiumoxide::page::ScreenshotParams;
     use chromiumoxide::{Browser, BrowserConfig, Element, Page};
     use futures::StreamExt;
@@ -530,15 +474,14 @@ mod chromium {
         url: &str,
         redirect: Option<&str>,
         script: &[BrowserAction],
-        authenticator: Option<&Authenticator>,
         timeout: Duration,
     ) -> Result<Option<Callback>> {
-        drive_full(run, url, redirect, script, authenticator, timeout, false).await.map(|(cb, _)| cb)
+        drive_full(run, url, redirect, script, timeout, false).await.map(|(cb, _)| cb)
     }
 
     /// Opens `url`, runs the script and returns where the browser ended up.
     pub async fn browse(run: &mut Run<'_>, url: &str, script: &[BrowserAction], timeout: Duration) -> Result<PageState> {
-        let (_, page) = drive_full(run, url, None, script, None, timeout, true).await?;
+        let (_, page) = drive_full(run, url, None, script, timeout, true).await?;
         page.ok_or_else(|| anyhow!("no page state"))
     }
 
@@ -547,7 +490,6 @@ mod chromium {
         url: &str,
         redirect: Option<&str>,
         script: &[BrowserAction],
-        authenticator: Option<&Authenticator>,
         timeout: Duration,
         capture: bool,
     ) -> Result<(Option<Callback>, Option<PageState>)> {
@@ -571,24 +513,7 @@ mod chromium {
         run.log("Launched headless Chromium");
         let result = match browser.new_page("about:blank").await {
             Ok(page) => {
-                // Before navigation, so the very first page can already call navigator.credentials.
-                let virtual_auth = match authenticator {
-                    Some(a) => match attach_authenticator(run, &page, a).await {
-                        Ok(id) => Some(id),
-                        Err(e) => {
-                            let _ = browser.close().await;
-                            let _ = browser.wait().await;
-                            pump.abort();
-                            let _ = std::fs::remove_dir_all(&profile);
-                            return Err(e);
-                        }
-                    },
-                    None => None,
-                };
                 let r = drive_page(run, &page, url, redirect, script, timeout).await;
-                if let Some(id) = virtual_auth {
-                    detach_authenticator(run, &page, id).await;
-                }
                 // Whatever happened, the cookies the user agent got are the flow's (see `Http::jar`).
                 record_cookies(run, &page).await;
                 match r {
@@ -611,89 +536,6 @@ mod chromium {
         pump.abort();
         let _ = std::fs::remove_dir_all(&profile);
         result
-    }
-
-    fn std_b64(s: &str) -> Result<String> {
-        Ok(base64::engine::general_purpose::STANDARD.encode(super::decode_b64(s)?))
-    }
-
-    fn url_b64(s: &str) -> String {
-        base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(super::decode_b64(s).unwrap_or_default())
-    }
-
-    /// Enables the WebAuthn domain, adds the virtual authenticator and preloads credentials:
-    /// the ones carried over from earlier steps, then the step's own (same id: the step's wins).
-    async fn attach_authenticator(run: &mut Run<'_>, page: &Page, a: &Authenticator) -> Result<wa::AuthenticatorId> {
-        page.execute(wa::EnableParams::default()).await.context("WebAuthn.enable")?;
-        let options = wa::VirtualAuthenticatorOptions::builder()
-            .protocol(match a.protocol {
-                AuthenticatorProtocol::Ctap2 => wa::AuthenticatorProtocol::Ctap2,
-                AuthenticatorProtocol::U2f => wa::AuthenticatorProtocol::U2f,
-            })
-            .transport(match a.transport {
-                AuthenticatorTransport::Internal => wa::AuthenticatorTransport::Internal,
-                AuthenticatorTransport::Usb => wa::AuthenticatorTransport::Usb,
-                AuthenticatorTransport::Nfc => wa::AuthenticatorTransport::Nfc,
-                AuthenticatorTransport::Ble => wa::AuthenticatorTransport::Ble,
-                AuthenticatorTransport::Hybrid => wa::AuthenticatorTransport::Cable,
-            })
-            .has_resident_key(a.has_resident_key)
-            .has_user_verification(a.has_user_verification)
-            .is_user_verified(a.is_user_verified)
-            .automatic_presence_simulation(a.automatic_presence_simulation)
-            .build()
-            .map_err(|e| anyhow!("virtual authenticator options: {e}"))?;
-        let id = page
-            .execute(wa::AddVirtualAuthenticatorParams::new(options))
-            .await
-            .context("WebAuthn.addVirtualAuthenticator")?
-            .result
-            .authenticator_id;
-        let mut creds: Vec<AuthenticatorCredential> =
-            run.authenticator.iter().filter(|c| !a.credentials.iter().any(|n| url_b64(&n.id) == url_b64(&c.id))).cloned().collect();
-        creds.extend(a.credentials.iter().cloned());
-        for c in &creds {
-            let credential = wa::Credential::builder()
-                .credential_id(std_b64(&c.id)?)
-                .is_resident_credential(c.resident)
-                .rp_id(c.rp_id.clone())
-                .private_key(std_b64(&c.private_key)?)
-                .sign_count(i64::from(c.sign_count));
-            let credential = match &c.user_handle {
-                Some(h) => credential.user_handle(std_b64(h)?),
-                None => credential,
-            };
-            let credential = credential.build().map_err(|e| anyhow!("authenticator credential: {e}"))?;
-            page.execute(wa::AddCredentialParams::new(id.clone(), credential)).await.context("WebAuthn.addCredential")?;
-        }
-        run.log(format!("Virtual authenticator attached with {} credential(s)", creds.len()));
-        Ok(id)
-    }
-
-    /// Keeps the credentials the authenticator holds (for the step result and the next step), then removes it.
-    async fn detach_authenticator(run: &mut Run<'_>, page: &Page, id: wa::AuthenticatorId) {
-        match page.execute(wa::GetCredentialsParams::new(id.clone())).await {
-            Ok(r) => {
-                run.authenticator = r
-                    .result
-                    .credentials
-                    .into_iter()
-                    .map(|c| AuthenticatorCredential {
-                        id: url_b64(AsRef::<str>::as_ref(&c.credential_id)),
-                        rp_id: c.rp_id.unwrap_or_default(),
-                        private_key: url_b64(AsRef::<str>::as_ref(&c.private_key)),
-                        user_handle: c.user_handle.map(|h| url_b64(AsRef::<str>::as_ref(&h))),
-                        sign_count: c.sign_count.max(0) as u32,
-                        resident: c.is_resident_credential,
-                    })
-                    .collect();
-                // The keys are test values, but they are keys: never let them reach a report.
-                let keys: Vec<String> = run.authenticator.iter().map(|c| c.private_key.clone()).collect();
-                run.redactions.extend(keys);
-            }
-            Err(e) => run.log(format!("WebAuthn.getCredentials failed: {e}")),
-        }
-        let _ = page.execute(wa::RemoveVirtualAuthenticatorParams::new(id)).await;
     }
 
     /// Copies every cookie the browser holds (all hosts, not only the current page's) into the jar.
@@ -906,14 +748,7 @@ mod chromium {
     use anyhow::{Result, bail};
     use std::time::Duration;
 
-    pub async fn drive(
-        _: &mut Run<'_>,
-        _: &str,
-        _: Option<&str>,
-        _: &[BrowserAction],
-        _: Option<&crate::model::Authenticator>,
-        _: Duration,
-    ) -> Result<Option<Callback>> {
+    pub async fn drive(_: &mut Run<'_>, _: &str, _: Option<&str>, _: &[BrowserAction], _: Duration) -> Result<Option<Callback>> {
         bail!("this build has no Chromium support (enable the `chromium` feature)")
     }
 

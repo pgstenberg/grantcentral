@@ -161,11 +161,6 @@ pub struct Run<'a> {
     pub index: usize,
     pub checks: Vec<Check>,
     pub logs: Vec<String>,
-    /// Credentials of the virtual WebAuthn authenticator after the last step that had one.
-    /// They include private keys and never leave the run.
-    pub authenticator: Vec<crate::model::AuthenticatorCredential>,
-    /// Secret values learned during the run, added to the report's redactions after each step.
-    pub redactions: Vec<String>,
 }
 
 impl Run<'_> {
@@ -397,8 +392,6 @@ async fn run_inner(input: &FlowInput<'_>, opts: &RunOptions, io: &Io, report: &m
         index: 0,
         checks: vec![],
         logs: problems,
-        authenticator: vec![],
-        redactions: vec![],
     };
     if let Some(cert) = &run.client.tls_cert {
         run.session.cert_thumbprint = Some(crate::jose::cert_thumbprint(&std::fs::read(run.path(cert))?)?);
@@ -415,7 +408,6 @@ async fn run_inner(input: &FlowInput<'_>, opts: &RunOptions, io: &Io, report: &m
         report.steps.push(r);
         // A code `totp()` rendered is a secret like `secrets.*`.
         report.redactions.extend(run.tpl.take_rendered_secrets());
-        report.redactions.append(&mut run.redactions);
     }
     report.passed = !failed;
     Ok(())
