@@ -406,6 +406,8 @@ async fn run_inner(input: &FlowInput<'_>, opts: &RunOptions, io: &Io, report: &m
         // Values a step captured from the server (tokens) are not secrets; masked secrets come from the environment.
         let _ = io.events.send(Event::StepFinished { report: r.clone() });
         report.steps.push(r);
+        // A code `totp()` rendered is a secret like `secrets.*`.
+        report.redactions.extend(run.tpl.take_rendered_secrets());
     }
     report.passed = !failed;
     Ok(())
