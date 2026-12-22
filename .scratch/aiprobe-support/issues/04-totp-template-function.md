@@ -20,7 +20,7 @@ login_script = [
 
 **Blocked by:** None
 
-**Status:** done (on feat/totp-template; not merged)
+**Status:** done (merged into feat/aiprobe-support 2026-12-22)
 
 - [x] `template.rs`: `totp` with the arguments above, base32 decoder, dynamic truncation per RFC 4226 §5.3.
 - [x] Unit tests against the RFC 6238 Appendix B vectors (SHA1, SHA256, SHA512 at the listed times, 8 digits) and a base32 edge-case test (lowercase, spaces, padding, invalid characters).
